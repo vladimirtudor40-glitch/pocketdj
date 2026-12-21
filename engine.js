@@ -107,6 +107,9 @@
       this.startedAt = 0;     // ctx time when (re)based
       this.tempo = 0;         // -0.16..0.16
       this.bend = 0;          // temporary jog bend
+      this.syncBend = 0;      // tiny automatic phase correction from auto-sync
+      this.syncOn = false;    // sticky SYNC
+      this.playSince = 0;     // when play was pressed (decides the master)
       this.cuePoint = 0;
       this.hotCues = [null, null, null, null];
       this.loop = null;       // {start, end, beats}
@@ -162,7 +165,7 @@
     position() {
       if (!this.buffer) return 0;
       if (!this.playing) return this.offset;
-      let p = this.offset + (this.ctx.currentTime - this.startedAt) * (this.rate + this.bend);
+      let p = this.offset + (this.ctx.currentTime - this.startedAt) * this._speed();
       if (this.loop && p >= this.loop.end) {
         const len = this.loop.end - this.loop.start;
         p = this.loop.start + ((p - this.loop.start) % len);
@@ -170,12 +173,14 @@
       return clamp(p, 0, this.duration);
     }
 
+    _speed() { return Math.max(0.05, this.rate + this.bend + this.syncBend); }
+
     _rebase() { this.offset = this.position(); this.startedAt = this.ctx.currentTime; }
 
     _startSource(at) {
       const src = this.ctx.createBufferSource();
       src.buffer = this.buffer;
-      src.playbackRate.value = this.rate + this.bend;
+      src.playbackRate.value = this._speed();
       if (this.loop) { src.loop = true; src.loopStart = this.loop.start; src.loopEnd = this.loop.end; }
       src.connect(this.trim);
       src.onended = () => {
@@ -203,6 +208,8 @@
       if (this.offset >= this.duration - 0.01) this.offset = 0;
       this._startSource(this.offset);
       this.playing = true;
+      this.playSince = performance.now();
+      this.mixer.onPlay(this);
       this.emit('state');
     }
 
@@ -239,20 +246,37 @@
     }
     playFromCueLatch() { this._cueHeld = false; } // if play pressed while holding cue, keep playing
 
-    setTempo(v) {
+    // user tempo moves: on a synced follower this turns sync off (like hardware players)
+    setTempo(v, fromSync) {
+      if (!fromSync && this.syncOn && this.mixer.masterDeck() && this.mixer.masterDeck() !== this) this.syncOn = false;
       this._rebase();
-      this.tempo = clamp(v, -0.16, 0.16);
-      if (this.source) this.source.playbackRate.setTargetAtTime(this.rate + this.bend, this.ctx.currentTime, 0.01);
+      this.tempo = clamp(v, fromSync ? -0.5 : -0.16, fromSync ? 0.5 : 0.16);
+      this._applyRate();
       this.emit('tempo');
     }
 
     setBend(b) {
       this._rebase();
       this.bend = b;
-      if (this.source) this.source.playbackRate.setTargetAtTime(Math.max(0.05, this.rate + b), this.ctx.currentTime, 0.005);
+      this._applyRate();
     }
 
     nudge(seconds) { if (this.buffer) this.seek(this.position() + seconds); }
+
+    _applyRate() { if (this.source) this.source.playbackRate.setTargetAtTime(this._speed(), this.ctx.currentTime, 0.005); }
+    setSyncBend(b) { if (Math.abs(b - this.syncBend) < 1e-5) return; this._rebase(); this.syncBend = b; this._applyRate(); }
+
+    // beat phase in 0..1 at the current position
+    phase() { const b = 60 / this.bpm; return ((((this.position() - this.firstBeat) / b) % 1) + 1) % 1; }
+
+    // tempo ratio to follow a master, folding half/double time to the nearest match
+    followTempo(master) {
+      let target = master.effectiveBPM;
+      const mine = this.bpm;
+      while (target / mine > 1.5) target /= 2;
+      while (target / mine < 0.67) target *= 2;
+      return target / mine - 1;
+    }
 
     sync(other) {
       if (!this.bpm || !other.effectiveBPM) return false;
@@ -353,6 +377,58 @@
       this.master.connect(this.ctx.destination); this.master.connect(this.analyser);
       this.decks = { A: new Deck(this, 'A'), B: new Deck(this, 'B') };
       this.setCrossfader(0.5);
+      this._masterId = null;
+      setInterval(() => this.syncTick(), 40);
+    }
+
+    // master = the deck that has been playing the longest
+    masterDeck() {
+      const playing = Object.values(this.decks).filter(d => d.playing && d.bpm);
+      if (!playing.length) return null;
+      playing.sort((a, b) => a.playSince - b.playSince);
+      return playing[0];
+    }
+
+    // a synced deck that starts while a master runs snaps straight into phase
+    onPlay(deck) {
+      const m = this.masterDeck();
+      if (deck.syncOn && m && m !== deck && deck.bpm) {
+        deck.setTempo(deck.followTempo(m), true);
+        this.alignPhase(deck, m);
+      }
+    }
+
+    alignPhase(deck, m) {
+      let diff = m.phase() - deck.phase();
+      if (diff > 0.5) diff -= 1; if (diff < -0.5) diff += 1;
+      deck.seek(deck.position() + diff * 60 / deck.bpm);
+    }
+
+    setSync(deck, on) {
+      deck.syncOn = on;
+      if (!on) { deck.setSyncBend(0); return; }
+      const m = this.masterDeck();
+      if (m && m !== deck && deck.bpm) {
+        deck.setTempo(deck.followTempo(m), true);
+        if (deck.playing) this.alignPhase(deck, m);
+      }
+    }
+
+    // runs ~25x/s: followers track the master's tempo and stay on its beat
+    syncTick() {
+      const m = this.masterDeck();
+      this._masterId = m ? m.id : null;
+      Object.values(this.decks).forEach(d => {
+        if (!d.syncOn || !d.bpm || !m || d === m) { if (d.syncBend) d.setSyncBend(0); return; }
+        const t = d.followTempo(m);
+        if (Math.abs(t - d.tempo) > 1e-5) d.setTempo(t, true);
+        if (!d.playing || d.bend) { d.setSyncBend(0); return; } // hands off while the user jogs
+        let diff = m.phase() - d.phase();
+        if (diff > 0.5) diff -= 1; if (diff < -0.5) diff += 1;
+        if (Math.abs(diff) > 0.2) { this.alignPhase(d, m); d.setSyncBend(0); return; }
+        // gentle catch-up: at most 2% speed change, proportional to drift
+        d.setSyncBend(Math.abs(diff) < 0.004 ? 0 : clamp(diff * 0.25, -0.02, 0.02));
+      });
     }
 
     resume() { if (this.ctx.state !== 'running') this.ctx.resume(); }

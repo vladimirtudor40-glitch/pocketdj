@@ -414,7 +414,7 @@
       ovKey = key;
       $('#ovMarks').innerHTML = dk.hotCues.map(c => c == null ? '' : `<i class="ov-mark" style="left:${c / d * 100}%"></i>`).join('') + '<i class="ov-head" id="ovHead"></i>';
     }
-    const h = $('#ovHead'); if (h) h.style.left = (p * 100) + '%';
+    const h = document.getElementById('ovHead'); if (h) h.style.left = (p * 100) + '%';
   }
 
   // ---------------- meters ----------------
@@ -455,10 +455,13 @@
       setText($('#tempoText'), (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%');
       setText($('#tempoArrow'), pct < 0 ? '▼' : '▲');
       setText($('#timeText'), fmt(pos) + ' / ' + fmt(dk.duration) + (dk.duration ? '  −' + fmt(dk.duration - pos) : ''));
-      setText($('#stateText'), !dk.buffer ? 'Empty' : dk.playing ? (dk.loop ? 'Looping' : 'Playing') : 'Paused');
+      const m = mixer.masterDeck(), isM = m === dk;
+      setText($('#stateText'), (!dk.buffer ? 'Empty' : dk.playing ? (dk.loop ? 'Looping' : 'Playing') : 'Paused') + (isM && (dk.syncOn || other().syncOn) ? ' · Master' : ''));
+      $('#syncBtn').classList.toggle('on', dk.syncOn);
+      if (tempoFader && dk.syncOn) tempoFader.set(dk.tempo);
       $('#stateDot').classList.toggle('on', dk.playing);
       const o = other(), oid = cur === 'A' ? 'B' : 'A';
-      setText($('#otherDeck'), o.buffer ? `Deck ${oid} · ${o.effectiveBPM ? o.effectiveBPM.toFixed(1) + ' BPM · ' : ''}${o.playing ? 'playing' : 'paused'} · ${fmt(o.duration - o.position())} left` : `Deck ${oid} · empty`);
+      setText($('#otherDeck'), o.buffer ? `Deck ${oid} · ${o.effectiveBPM ? o.effectiveBPM.toFixed(1) + ' BPM · ' : ''}${o.playing ? 'playing' : 'paused'}${o.syncOn ? ' · sync' : ''}${mixer.masterDeck() === o && (o.syncOn || dk.syncOn) ? ' · master' : ''} · ${fmt(o.duration - o.position())} left` : `Deck ${oid} · empty`);
       // redraw the waveform only when something visible changed
       const wk = cur + pos.toFixed(3) + dk.hotCues.join() + JSON.stringify(dk.loop) + dk.cuePoint + ww + (zoom[cur] ? 1 : 0);
       if (wk !== waveKey) { waveKey = wk; drawWave(); drawOverview(); }
@@ -475,10 +478,11 @@
     cue.addEventListener('pointerup', () => deck().cueUp());
     cue.addEventListener('pointercancel', () => deck().cueUp());
     $('#syncBtn').onclick = () => {
-      const dk = deck(), o = other();
-      if (!dk.bpm || !o.bpm) { toast('Load songs on both decks to sync'); return; }
-      dk.sync(o); refreshPanel(); haptic();
-      toast(`Synced to ${o.effectiveBPM.toFixed(1)} BPM`);
+      const dk = deck();
+      if (!dk.bpm) { toast('Load a song on this deck first'); return; }
+      mixer.setSync(dk, !dk.syncOn); refreshPanel(); haptic();
+      const m = mixer.masterDeck();
+      toast(!dk.syncOn ? `Sync off on deck ${dk.id}` : m && m !== dk ? `Deck ${dk.id} follows deck ${m.id} (${m.effectiveBPM.toFixed(1)} BPM)` : `Sync on. Deck ${dk.id} will follow whichever deck is playing first`);
     };
     document.querySelectorAll('.rb[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
     $('#recBtn').onclick = toggleRec;

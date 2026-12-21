@@ -11,4 +11,4 @@ A two-deck DJ mixer for your phone, built as an installable web app. No App Stor
 After the first open it works offline.
 
 ## Features
-Two decks with jog wheel, tempo ±16 %, auto BPM detection and SYNC, CUE, 4 hot cues, beat loops (½–16), 3-band EQ and filter per deck, crossfader, master limiter, and mix recording (saved or shared as an audio file). Load songs from your phone's files (MP3, M4A/AAC, WAV, FLAC where supported).
+Two decks with jog wheel, tempo ±16 %, auto BPM detection and sticky auto-SYNC (the first deck playing is the master; synced decks follow its tempo and stay locked on its beat), CUE, 4 hot cues, beat loops (½–16), 3-band EQ and filter per deck, crossfader, master limiter, and mix recording (saved or shared as an audio file). Load songs from your phone's files (MP3, M4A/AAC, WAV, FLAC where supported).
