@@ -458,6 +458,11 @@
       const m = mixer.masterDeck(), isM = m === dk;
       setText($('#stateText'), (!dk.buffer ? 'Empty' : dk.playing ? (dk.loop ? 'Looping' : 'Playing') : 'Paused') + (isM && (dk.syncOn || other().syncOn) ? ' · Master' : ''));
       $('#syncBtn').classList.toggle('on', dk.syncOn);
+      const off = mixer.phaseOffset(dk), pm = $('#phase'), pd = $('#phaseDot');
+      pm.classList.toggle('on', off != null && dk.playing);
+      const pl = (50 + (off || 0) * 100).toFixed(1) + '%';
+      if (pd._l !== pl) { pd._l = pl; pd.style.left = pl; }
+      pd.classList.toggle('locked', off != null && Math.abs(off) < 0.03);
       if (tempoFader && dk.syncOn) tempoFader.set(dk.tempo);
       $('#stateDot').classList.toggle('on', dk.playing);
       const o = other(), oid = cur === 'A' ? 'B' : 'A';
@@ -535,7 +540,12 @@
       b.onclick = async () => { deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; hint.textContent = ''; };
       hint.appendChild(b);
     });
-    if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+      const hadController = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+      // a new version took over: reload once so the fresh code runs (only before audio has started)
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !mixer) location.reload(); });
+    }
   }
 
   // ---------------- boot ----------------

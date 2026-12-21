@@ -184,3 +184,11 @@ svg { display: block; }
   #deckView .wheel-wrap { grid-column: 1; grid-row: 2; margin: 0; }
   #deckView .card { grid-column: 2; grid-row: 1 / 3; align-self: end; }
 }
+
+/* phase meter (beat offset against the master) */
+.phase { position: relative; width: 70px; height: 14px; margin-left: auto; align-self: center; opacity: .35; transition: opacity .2s; }
+.phase.on { opacity: 1; }
+.phase::before { content: ""; position: absolute; left: 0; right: 0; top: 6px; height: 2px; border-radius: 2px; background: rgba(255,255,255,.18); }
+.ph-c { position: absolute; left: 50%; top: 2px; width: 2px; height: 10px; margin-left: -1px; background: rgba(255,255,255,.45); border-radius: 1px; }
+.ph-d { position: absolute; top: 2px; left: 50%; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: #ff8a5a; transition: left .08s linear, background .2s; }
+.ph-d.locked { background: var(--lime); box-shadow: 0 0 8px var(--lime); }

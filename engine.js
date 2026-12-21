@@ -6,67 +6,96 @@
 
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-  // ---------- BPM detection (onset envelope + autocorrelation) ----------
-  function detectBPM(buffer) {
+  // ---------- BPM detection ----------
+  // 1) bass onset envelope over the whole track, 2) coarse tempo by autocorrelation,
+  // 3) refine tempo (0.01 BPM) and beat phase by fitting a beat grid to the whole track.
+  function onsetEnvelope(buffer, fps) {
     const sr = buffer.sampleRate;
     const ch0 = buffer.getChannelData(0);
     const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
-    // analyse up to 60s from 15% into the track
-    const start = Math.floor(Math.min(buffer.length * 0.15, sr * 30));
-    const end = Math.min(buffer.length, start + sr * 60);
-    const hop = Math.floor(sr / 200); // 200 frames/sec
-    const n = Math.floor((end - start) / hop);
-    if (n < 400) return null;
+    const len = Math.min(buffer.length, sr * 480);
+    const hop = sr / fps;
+    const n = Math.floor(len / hop);
     const env = new Float32Array(n);
-    // simple one-pole lowpass to emphasise kick/bass
-    let lp = 0;
-    const a = Math.exp(-2 * Math.PI * 150 / sr);
+    // two-pole lowpass ~120 Hz isolates the kick
+    const a = Math.exp(-2 * Math.PI * 200 / sr);
+    // envelope follower (fast attack, slower release) so low-frequency cycles don't ripple the curve
+    const att = 1 - Math.exp(-1 / (0.002 * sr)), rel = Math.exp(-1 / (0.06 * sr));
+    let l1 = 0, l2 = 0, fol = 0, idx = 0;
     for (let i = 0; i < n; i++) {
-      let e = 0;
-      const o = start + i * hop;
-      for (let j = 0; j < hop; j++) {
-        const s = (ch0[o + j] + ch1[o + j]) * 0.5;
-        lp = a * lp + (1 - a) * s;
-        e += lp * lp;
+      const end = Math.floor((i + 1) * hop);
+      for (; idx < end; idx++) {
+        const s = (ch0[idx] + ch1[idx]) * 0.5;
+        l1 = a * l1 + (1 - a) * s; l2 = a * l2 + (1 - a) * l1;
+        const r = Math.abs(l2);
+        fol = r > fol ? fol + (r - fol) * att : fol * rel;
       }
-      env[i] = Math.sqrt(e / hop);
+      env[i] = fol;
     }
-    // onset strength = positive first difference
     const on = new Float32Array(n);
-    let mean = 0;
-    for (let i = 1; i < n; i++) { on[i] = Math.max(0, env[i] - env[i - 1]); mean += on[i]; }
-    mean /= n;
-    for (let i = 0; i < n; i++) on[i] = Math.max(0, on[i] - mean);
-    const fps = sr / hop;
-    let best = 0, bestLag = 0;
+    for (let i = 1; i < n; i++) on[i] = Math.max(0, env[i] - env[i - 1]);
+    // remove slow local average so loud sections don't dominate
+    const w = Math.round(fps * 0.5), out = new Float32Array(n);
+    let acc = 0;
+    for (let i = 0; i < n; i++) {
+      acc += on[i]; if (i >= w) acc -= on[i - w];
+      out[i] = Math.max(0, on[i] - acc / Math.min(i + 1, w));
+    }
+    return out;
+  }
+
+  function gridScore(on, fps, bpm, phaseFrames) {
+    const P = 60 * fps / bpm;
+    let s = 0;
+    for (let t = phaseFrames; t < on.length - 1; t += P) {
+      const i = Math.round(t);
+      s += Math.max(on[i - 1] || 0, on[i], on[i + 1]);
+    }
+    return s;
+  }
+
+  function bestPhase(on, fps, bpm) {
+    const P = 60 * fps / bpm;
+    let best = -1, ph = 0;
+    for (let f = 0; f < P; f += 0.5) { const s = gridScore(on, fps, bpm, f); if (s > best) { best = s; ph = f; } }
+    return { score: best, phase: ph };
+  }
+
+  function detectBPM(buffer) {
+    const fps = 200;
+    const on = onsetEnvelope(buffer, fps);
+    const n = on.length;
+    if (n < fps * 8) return null;
+    // coarse: autocorrelation over up to 90 s from the middle part
+    const s0 = Math.floor(Math.min(n * 0.15, fps * 30)), s1 = Math.min(n, s0 + fps * 90);
     const minLag = Math.floor(fps * 60 / 180), maxLag = Math.ceil(fps * 60 / 70);
-    const scores = [];
+    let best = 0, bestLag = 0; const sc = [];
     for (let lag = minLag; lag <= maxLag; lag++) {
       let s = 0;
-      for (let i = 0; i + lag < n; i++) s += on[i] * on[i + lag];
-      // add half-tempo evidence for stability
-      if (lag * 2 < n) for (let i = 0; i + lag * 2 < n; i += 2) s += 0.5 * on[i] * on[i + lag * 2];
-      scores[lag] = s;
-      if (s > best) { best = s; bestLag = lag; }
+      for (let i = s0; i + lag < s1; i++) s += on[i] * on[i + lag];
+      for (let i = s0; i + 2 * lag < s1; i += 2) s += 0.5 * on[i] * on[i + 2 * lag];
+      sc[lag] = s; if (s > best) { best = s; bestLag = lag; }
     }
     if (!bestLag) return null;
-    // parabolic interpolation for sub-frame precision
-    const y0 = scores[bestLag - 1] || 0, y1 = scores[bestLag], y2 = scores[bestLag + 1] || 0;
-    const d = (y0 - y2) / (2 * (y0 - 2 * y1 + y2) || 1);
-    let bpm = 60 * fps / (bestLag + clamp(d, -0.5, 0.5));
+    let bpm = 60 * fps / bestLag;
     while (bpm < 85) bpm *= 2;
     while (bpm > 175) bpm /= 2;
-    // find first-beat phase
-    const lagF = 60 * fps / bpm;
-    let bestPh = 0, bestPhS = -1;
-    for (let ph = 0; ph < lagF; ph++) {
-      let s = 0;
-      for (let t = ph; t < n; t += lagF) s += on[Math.round(t)] || 0;
-      if (s > bestPhS) { bestPhS = s; bestPh = ph; }
-    }
+    // refine: coarse sweep ±2 BPM in 0.05 steps, then ±0.06 in 0.005 steps
+    let top = { bpm, score: -1, phase: 0 };
+    const sweep = (lo, hi, step) => {
+      for (let b = lo; b <= hi + 1e-9; b += step) {
+        const r = bestPhase(on, fps, b);
+        if (r.score > top.score) top = { bpm: b, score: r.score, phase: r.phase };
+      }
+    };
+    sweep(bpm - 2, bpm + 2, 0.05);
+    const c = top.bpm; sweep(c - 0.06, c + 0.06, 0.005);
+    bpm = Math.round(top.bpm * 100) / 100;
+    const ph = bestPhase(on, fps, bpm).phase;
     const beatLen = 60 / bpm;
-    let firstBeat = (start / sr + bestPh / fps) % beatLen;
-    return { bpm: Math.round(bpm * 10) / 10, firstBeat };
+    // envelope frame i covers audio up to (i+1)/fps; onset diff lands one frame late
+    const firstBeat = ((ph / fps) % beatLen + beatLen) % beatLen;
+    return { bpm, firstBeat };
   }
 
   // ---------- waveform peaks (with low/high energy for colouring) ----------
@@ -398,6 +427,15 @@
       }
     }
 
+    // phase offset of a deck against the master, in beats (-0.5..0.5); null if no master
+    phaseOffset(deck) {
+      const m = this.masterDeck();
+      if (!m || m === deck || !deck.bpm || !deck.buffer) return null;
+      let diff = deck.phase() - m.phase();
+      if (diff > 0.5) diff -= 1; if (diff < -0.5) diff += 1;
+      return diff;
+    }
+
     alignPhase(deck, m) {
       let diff = m.phase() - deck.phase();
       if (diff > 0.5) diff -= 1; if (diff < -0.5) diff += 1;
@@ -406,6 +444,10 @@
 
     setSync(deck, on) {
       deck.syncOn = on;
+      const m0 = this.masterDeck();
+      if (on && (m0 === deck || !m0)) {
+        Object.values(this.decks).forEach(d => { if (d !== deck && d.bpm) { d.syncOn = true; if (m0) { d.setTempo(d.followTempo(m0), true); if (d.playing) this.alignPhase(d, m0); } } });
+      }
       if (!on) { deck.setSyncBend(0); return; }
       const m = this.masterDeck();
       if (m && m !== deck && deck.bpm) {
