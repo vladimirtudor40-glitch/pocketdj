@@ -1,6 +1,7 @@
 // PocketDJ service worker: caches the app so it opens offline.
-const CACHE = 'pocketdj-v3';
-const FILES = ['./', './index.html', './style.css', './engine.js', './app.js', './manifest.webmanifest',
+const CACHE = 'pocketdj-v4';
+const FILES = ['./', './index.html', './style.css', './engine.js', './ui.js', './app.js',
+  './pc.html', './pc.css', './library.js', './pc.js', './pc.webmanifest', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/icon-maskable-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

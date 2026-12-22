@@ -2,6 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<script>
+// computers get the desktop layout; index.html?phone forces this one
+if (!/[?&]phone\b/.test(location.search) && screen.width >= 1160 && matchMedia('(hover: hover) and (pointer: fine)').matches) location.replace('pc.html');
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="theme-color" content="#120e0b">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -130,6 +134,7 @@
 </svg>
 
 <script src="engine.js"></script>
+<script src="ui.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

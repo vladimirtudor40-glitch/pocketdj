@@ -439,7 +439,9 @@
     alignPhase(deck, m) {
       let diff = m.phase() - deck.phase();
       if (diff > 0.5) diff -= 1; if (diff < -0.5) diff += 1;
-      deck.seek(deck.position() + diff * 60 / deck.bpm);
+      let t = deck.position() + diff * 60 / deck.bpm;
+      if (t < 0) t += 60 / deck.bpm; // right at the start there is nothing before 0:00, so jump forward to the same beat phase
+      deck.seek(t);
     }
 
     setSync(deck, on) {

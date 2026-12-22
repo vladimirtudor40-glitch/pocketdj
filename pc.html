@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#120e0b">
+<title>PocketDJ</title>
+<link rel="manifest" href="pc.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="pc.css">
+</head>
+<body class="pc">
+<div class="bg"></div>
+
+<div id="start" class="start">
+  <div class="glass start-card">
+    <div class="logo big-logo"><svg viewBox="0 0 24 24"><use href="#i-logo"/></svg></div>
+    <h1>PocketDJ</h1>
+    <p>Two decks, a mixer and your music library on one screen. Songs stay on this computer.</p>
+    <button id="startBtn" class="pill lime">Start</button>
+    <p class="hint" id="installHint"></p>
+    <p class="hint"><a href="index.html?phone">Use the phone layout</a></p>
+  </div>
+</div>
+
+<div id="app" class="desk" hidden>
+  <header class="top">
+    <div class="brand"><div class="logo"><svg viewBox="0 0 24 24"><use href="#i-logo"/></svg></div><span>POCKETDJ</span></div>
+    <div class="top-right">
+      <span id="recTime" class="rec-time"></span>
+      <button class="pill sm" id="recBtn">RECORD</button>
+      <button class="pill sm" id="helpBtn">SHORTCUTS</button>
+      <span class="cap-label">MASTER</span><div id="masterVol"></div>
+      <canvas id="meter" width="120" height="8"></canvas>
+    </div>
+  </header>
+
+  <section class="waves glass" id="waves"></section>
+
+  <main class="console">
+    <section class="deck glass" data-deck="A"></section>
+    <section class="mix glass">
+      <div class="mix-chs"><div class="mch" data-ch="A"></div><div class="mch" data-ch="B"></div></div>
+      <div class="xf-row"><span>A</span><div id="xfader"></div><span>B</span></div>
+    </section>
+    <section class="deck glass" data-deck="B"></section>
+  </main>
+
+  <section class="lib glass" id="lib">
+    <div class="lib-bar">
+      <button class="pill sm lime" id="addFolder">ADD FOLDER</button>
+      <button class="pill sm" id="addFiles">ADD SONGS</button>
+      <input id="search" type="search" placeholder="Search songs" autocomplete="off" spellcheck="false" aria-label="Search songs">
+      <span id="libCount" class="lib-count"></span>
+      <button class="pill sm ghost" id="libClear">CLEAR LIST</button>
+    </div>
+    <div class="lib-row lib-head">
+      <button data-sort="title">Song</button><button data-sort="bpm">BPM</button><button data-sort="dur">Length</button><span>Load on</span>
+    </div>
+    <div class="lib-list" id="libList" tabindex="-1"></div>
+    <div class="lib-empty" id="libEmpty"><b>No songs yet</b><span>Drop songs or a folder here, or drop a song straight onto a deck.</span></div>
+  </section>
+</div>
+
+<dialog id="help" class="help glass">
+  <h2>Shortcuts</h2>
+  <table>
+    <thead><tr><th></th><th>Deck A</th><th>Deck B</th></tr></thead>
+    <tbody>
+      <tr><td>Play / pause</td><td><kbd>W</kbd></td><td><kbd>O</kbd></td></tr>
+      <tr><td>Cue (hold to preview)</td><td><kbd>Q</kbd></td><td><kbd>I</kbd></td></tr>
+      <tr><td>Sync</td><td><kbd>E</kbd></td><td><kbd>P</kbd></td></tr>
+      <tr><td>Nudge slower / faster (hold)</td><td><kbd>A</kbd> <kbd>D</kbd></td><td><kbd>J</kbd> <kbd>L</kbd></td></tr>
+      <tr><td>4-beat loop on / off</td><td><kbd>S</kbd></td><td><kbd>K</kbd></td></tr>
+      <tr><td>Halve / double the loop</td><td><kbd>Z</kbd> <kbd>X</kbd></td><td><kbd>N</kbd> <kbd>M</kbd></td></tr>
+      <tr><td>Hot cues 1 to 4</td><td><kbd>1</kbd> … <kbd>4</kbd></td><td><kbd>7</kbd> … <kbd>0</kbd></td></tr>
+      <tr><td>Load the selected song</td><td><kbd>Shift</kbd> <kbd>←</kbd></td><td><kbd>Shift</kbd> <kbd>→</kbd></td></tr>
+    </tbody>
+  </table>
+  <p>Crossfader: <kbd>←</kbd> <kbd>→</kbd>, centre with <kbd>C</kbd>. Pick a song: <kbd>↑</kbd> <kbd>↓</kbd>, load it on the free deck with <kbd>Enter</kbd>. Search: <kbd>F</kbd>. Record: <kbd>R</kbd>.</p>
+  <p>Hold <kbd>Shift</kbd> with a hot cue to delete it, or right-click it. Use the mouse wheel on any knob or fader, and double-click to reset it.</p>
+  <form method="dialog"><button class="pill sm lime">CLOSE</button></form>
+</dialog>
+
+<input type="file" id="filePick" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus" multiple hidden>
+<input type="file" id="dirPick" webkitdirectory hidden>
+<div id="toast" class="toast"></div>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <radialGradient id="platter" cx="50%" cy="45%" r="60%"><stop offset="0" stop-color="#3a3029"/><stop offset="0.7" stop-color="#1b1613"/><stop offset="1" stop-color="#0e0b09"/></radialGradient>
+    <radialGradient id="limeGlow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#e6f45a" stop-opacity="0.55"/><stop offset="1" stop-color="#e6f45a" stop-opacity="0"/></radialGradient>
+  </defs>
+  <symbol id="i-logo" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="2.4" fill="currentColor"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+</svg>
+
+<script src="engine.js"></script>
+<script src="ui.js"></script>
+<script src="library.js"></script>
+<script src="pc.js"></script>
+</body>
+</html>
