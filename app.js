@@ -1,110 +1,13 @@
 /* PocketDJ UI */
 (function () {
   'use strict';
-  const $ = s => document.querySelector(s);
-  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-  const NS = 'http://www.w3.org/2000/svg';
-  const fmt = t => { t = Math.max(0, t || 0); const m = Math.floor(t / 60), s = Math.floor(t % 60); return m + ':' + String(s).padStart(2, '0'); };
+  const { $, clamp, NS, fmt, toast, setText, setAttr, Fader, Knob, sectorPath, setupJog, haptic, holdBtn,
+    buildZoom, drawWave, setupWaveScrub, silentWav, mixFileName, downloadBlob, registerSW } = window.UI;
 
   let mixer, cur = 'A', view = 'A', seg = 'tempo', delMode = false;
   const ui = { A: { hi: 0, mid: 0, low: 0, filter: 0, vol: 0.85 }, B: { hi: 0, mid: 0, low: 0, filter: 0, vol: 0.85 } };
   const zoom = {}; // per-deck high-res peaks
   const PX_PER_SEC = 34;
-
-  function toast(msg, ms) {
-    const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms || 2200);
-  }
-  function setText(el, v) { if (el._v !== v) { el._v = v; el.textContent = v; } }
-  function setAttr(el, a, v) { const k = '_a_' + a; if (el[k] !== v) { el[k] = v; el.setAttribute(a, v); } }
-
-  // ---------------- generic fader ----------------
-  function Fader(el, o) {
-    el.classList.add('fader', o.vertical ? 'v' : 'h');
-    el.innerHTML = '<div class="track"></div><div class="fill"></div>' + (o.center ? '<div class="tick"></div>' : '') + '<div class="cap"></div>';
-    const fill = el.querySelector('.fill'), cap = el.querySelector('.cap');
-    let value = o.value;
-    const norm = v => (v - o.min) / (o.max - o.min);
-    function draw() {
-      const n = norm(value);
-      if (o.vertical) {
-        cap.style.top = ((1 - n) * 100) + '%'; fill.style.height = (n * 100) + '%';
-      } else {
-        cap.style.left = (n * 100) + '%';
-        if (o.center) { const c = norm((o.min + o.max) / 2); fill.style.left = Math.min(n, c) * 100 + '%'; fill.style.width = Math.abs(n - c) * 100 + '%'; }
-        else { fill.style.left = 0; fill.style.width = n * 100 + '%'; }
-      }
-    }
-    function fromEvent(e) {
-      const r = el.getBoundingClientRect();
-      let n = o.vertical ? 1 - (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width;
-      n = clamp(n, 0, 1);
-      let v = o.min + n * (o.max - o.min);
-      if (o.center && Math.abs(n - 0.5) < 0.025) v = (o.min + o.max) / 2; // centre detent
-      return v;
-    }
-    let startY = 0, startX = 0, startV = 0, lastTap = 0;
-    el.addEventListener('pointerdown', e => {
-      el.setPointerCapture(e.pointerId);
-      const now = Date.now();
-      if (now - lastTap < 300 && o.reset != null) { set(o.reset, true); lastTap = 0; return; }
-      lastTap = now;
-      // relative drag if grabbing the cap, absolute jump otherwise
-      const onCap = e.target === cap;
-      startX = e.clientX; startY = e.clientY; startV = value;
-      el._rel = onCap;
-      if (!onCap) set(fromEvent(e), true);
-    });
-    el.addEventListener('pointermove', e => {
-      if (!el.hasPointerCapture(e.pointerId)) return;
-      if (el._rel) {
-        const r = el.getBoundingClientRect();
-        const d = o.vertical ? -(e.clientY - startY) / r.height : (e.clientX - startX) / r.width;
-        let v = clamp(startV + d * (o.max - o.min), o.min, o.max);
-        if (o.center && Math.abs(v - (o.min + o.max) / 2) < (o.max - o.min) * 0.02) v = (o.min + o.max) / 2;
-        set(v, true);
-      } else set(fromEvent(e), true);
-    });
-    function set(v, fire) { value = clamp(v, o.min, o.max); draw(); if (fire && o.onChange) o.onChange(value); }
-    draw();
-    return { set, get: () => value, el };
-  }
-
-  // ---------------- rotary knob ----------------
-  function Knob(parent, o) {
-    const wrap = document.createElement('div'); wrap.className = 'knob' + (o.small ? ' small' : '');
-    const A0 = -135, A1 = 135;
-    const arc = (a0, a1, r) => {
-      const p = a => [24 + r * Math.sin(a * Math.PI / 180), 24 - r * Math.cos(a * Math.PI / 180)];
-      const [x0, y0] = p(a0), [x1, y1] = p(a1);
-      return `M${x0} ${y0} A${r} ${r} 0 ${Math.abs(a1 - a0) > 180 ? 1 : 0} ${a1 > a0 ? 1 : 0} ${x1} ${y1}`;
-    };
-    wrap.innerHTML = `<svg viewBox="0 0 48 48"><path class="k-bg" d="${arc(A0, A1, 20)}"/><path class="k-val"/><circle class="k-body" cx="24" cy="24" r="14"/><line class="k-ptr" x1="24" y1="24" x2="24" y2="13"/></svg><span>${o.label}</span>`;
-    parent.appendChild(wrap);
-    const val = wrap.querySelector('.k-val'), ptr = wrap.querySelector('.k-ptr');
-    let value = o.value;
-    const centre = o.centre != null ? o.centre : o.min;
-    const angOf = v => A0 + (v - o.min) / (o.max - o.min) * (A1 - A0);
-    function draw() {
-      const a = angOf(value), ac = angOf(centre);
-      val.setAttribute('d', Math.abs(a - ac) < 0.5 ? '' : arc(Math.min(a, ac), Math.max(a, ac), 20));
-      ptr.setAttribute('transform', `rotate(${a} 24 24)`);
-    }
-    let sy = 0, sv = 0, lastTap = 0;
-    wrap.addEventListener('pointerdown', e => {
-      wrap.setPointerCapture(e.pointerId); sy = e.clientY; sv = value;
-      const now = Date.now(); if (now - lastTap < 300) { set(o.reset != null ? o.reset : centre, true); } lastTap = now;
-    });
-    wrap.addEventListener('pointermove', e => {
-      if (!wrap.hasPointerCapture(e.pointerId)) return;
-      let v = sv + (sy - e.clientY) / 160 * (o.max - o.min);
-      if (Math.abs(v - centre) < (o.max - o.min) * 0.03) v = centre;
-      set(v, true);
-    });
-    function set(v, fire) { value = clamp(v, o.min, o.max); draw(); if (fire) o.onChange(value); }
-    draw();
-    return { set, get: () => value };
-  }
 
   // ---------------- wheel segments ----------------
   const SEGS = [
@@ -113,12 +16,6 @@
     { id: 'cues', label: 'Hot cues', icon: 'i-cues', a0: 120, a1: 192 },
     { id: 'fx', label: 'EQ / Filter', icon: 'i-fx', a0: 196, a1: 268 },
   ];
-  function sectorPath(a0, a1, r0, r1) {
-    const P = (a, r) => [160 + r * Math.sin(a * Math.PI / 180), 160 - r * Math.cos(a * Math.PI / 180)];
-    const i0 = 7 / r0 * 180 / Math.PI, i1 = 7 / r1 * 180 / Math.PI; // inset for rounded stroke
-    const [x0, y0] = P(a0 + i1, r1), [x1, y1] = P(a1 - i1, r1), [x2, y2] = P(a1 - i0, r0), [x3, y3] = P(a0 + i0, r0);
-    return `M${x0} ${y0} A${r1} ${r1} 0 0 1 ${x1} ${y1} L${x2} ${y2} A${r0} ${r0} 0 0 0 ${x3} ${y3} Z`;
-  }
   function buildWheel() {
     const g = $('#segments');
     SEGS.forEach(s => {
@@ -149,49 +46,11 @@
     });
   }
 
-  // ---------------- jog wheel ----------------
-  function setupJog() {
-    const svg = $('#wheel');
-    let jogging = false, lastA = 0, lastT = 0, decay;
-    const toLocal = e => { const r = svg.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * 320, (e.clientY - r.top) / r.height * 320]; };
-    svg.addEventListener('pointerdown', e => {
-      const [x, y] = toLocal(e); const d = Math.hypot(x - 160, y - 160);
-      if (d <= 28) { e.preventDefault(); deck().toggle(); haptic(); return; }
-      if (d > 84) return;
-      const dk = deck(); if (!dk.buffer) return;
-      jogging = true; svg.setPointerCapture(e.pointerId);
-      lastA = Math.atan2(y - 160, x - 160); lastT = performance.now();
-    });
-    svg.addEventListener('pointermove', e => {
-      if (!jogging) return;
-      const [x, y] = toLocal(e); const a = Math.atan2(y - 160, x - 160);
-      let da = a - lastA; if (da > Math.PI) da -= 2 * Math.PI; if (da < -Math.PI) da += 2 * Math.PI;
-      const now = performance.now(), dt = Math.max(8, now - lastT) / 1000;
-      lastA = a; lastT = now;
-      const dk = deck();
-      const revSec = 1.8; // seconds of audio per platter revolution
-      if (dk.playing) {
-        const bend = clamp((da / (2 * Math.PI)) * revSec / dt * 0.35, -0.9, 0.9);
-        dk.setBend(bend);
-        clearTimeout(decay); decay = setTimeout(() => dk.setBend(0), 90);
-      } else {
-        dk.seek(dk.position() + da / (2 * Math.PI) * revSec);
-      }
-    });
-    const end = () => { if (jogging) { jogging = false; clearTimeout(decay); deck().setBend(0); } };
-    svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
-  }
-
   const deck = () => mixer.decks[cur];
   const other = () => mixer.decks[cur === 'A' ? 'B' : 'A'];
-  function haptic() { if (navigator.vibrate) navigator.vibrate(8); }
 
   // ---------------- bottom-card panels ----------------
   let tempoFader, fxKnobs = {};
-  function holdBtn(btn, down, up) {
-    btn.addEventListener('pointerdown', e => { btn.setPointerCapture(e.pointerId); down(); });
-    btn.addEventListener('pointerup', up); btn.addEventListener('pointercancel', up);
-  }
   function buildPanel() {
     const p = $('#panel'); p.innerHTML = ''; fxKnobs = {}; tempoFader = null;
     const dk = deck();
@@ -306,20 +165,6 @@
   }
   function confirmLoad(id) { toast(`Deck ${id} is playing. Pause it first to load a new song.`); return false; }
 
-  function buildZoom(buf) {
-    const perSec = 100, n = Math.ceil(buf.duration * perSec);
-    const ch0 = buf.getChannelData(0), ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : ch0;
-    const step = buf.sampleRate / perSec, out = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      let m = 0; const o = Math.floor(i * step), e = Math.min(buf.length, Math.floor((i + 1) * step));
-      for (let j = o; j < e; j += 3) { const s = Math.abs(ch0[j] + ch1[j]) * 0.5; if (s > m) m = s; }
-      out[i] = m;
-    }
-    let pk = 0.001; for (let i = 0; i < n; i++) if (out[i] > pk) pk = out[i];
-    for (let i = 0; i < n; i++) out[i] /= pk;
-    return { data: out, perSec };
-  }
-
   // ---------------- waveform + overview ----------------
   let wctx, ww = 0, wh = 0;
   function sizeWheel() {
@@ -334,76 +179,6 @@
     const c = $('#wave'), r = c.getBoundingClientRect(), d = Math.min(2, window.devicePixelRatio || 1);
     ww = Math.round(r.width); wh = Math.round(r.height);
     c.width = ww * d; c.height = wh * d; wctx = c.getContext('2d'); wctx.setTransform(d, 0, 0, d, 0, 0);
-  }
-  function drawWave() {
-    if (!wctx || !ww) return;
-    const g = wctx, dk = deck(), z = zoom[cur], pos = dk.position(), mid = ww / 2, base = wh - 14;
-    g.clearRect(0, 0, ww, wh);
-    if (!isFinite(pos)) return;
-    if (!z) {
-      g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 1.5; g.beginPath();
-      for (let x = 0; x <= ww; x += 4) { const y = base - 18 - Math.sin(x / 38) * 10; x ? g.lineTo(x, y) : g.moveTo(x, y); }
-      g.stroke(); return;
-    }
-    const t0 = pos - mid / PX_PER_SEC;
-    // loop region
-    if (dk.loop) {
-      const x0 = mid + (dk.loop.start - pos) * PX_PER_SEC, x1 = mid + (dk.loop.end - pos) * PX_PER_SEC;
-      g.fillStyle = 'rgba(230,244,90,.12)'; g.fillRect(x0, 0, x1 - x0, base);
-    }
-    // build smoothed envelope
-    const pts = [];
-    for (let x = 0; x <= ww; x += 3) {
-      const t = t0 + x / PX_PER_SEC, i = Math.floor(t * z.perSec);
-      let v = 0; for (let k = -2; k <= 2; k++) { const s = z.data[i + k]; if (s > v) v = s; }
-      pts.push([x, base - 4 - v * (base - 10)]);
-    }
-    const fillPath = () => { g.beginPath(); g.moveTo(0, base); pts.forEach(([x, y]) => g.lineTo(x, y)); g.lineTo(ww, base); g.closePath(); };
-    const grad = g.createLinearGradient(0, 0, 0, base);
-    grad.addColorStop(0, 'rgba(255,245,230,.38)'); grad.addColorStop(1, 'rgba(255,245,230,.02)');
-    fillPath(); g.fillStyle = grad; g.fill();
-    // played part dimmer line, upcoming brighter
-    g.lineWidth = 1.4; g.lineJoin = 'round';
-    g.save(); g.beginPath(); g.rect(0, 0, mid, wh); g.clip();
-    g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.strokeStyle = 'rgba(255,255,255,.35)'; g.stroke(); g.restore();
-    g.save(); g.beginPath(); g.rect(mid, 0, ww, wh); g.clip();
-    g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.strokeStyle = 'rgba(255,255,255,.9)'; g.stroke(); g.restore();
-    // beat grid dots on baseline
-    if (dk.bpm) {
-      const bl = 60 / dk.bpm;
-      const b0 = Math.ceil((t0 - dk.firstBeat) / bl), nB = Math.ceil(ww / PX_PER_SEC / bl) + 1;
-      for (let b = b0; b < b0 + nB; b++) {
-        const t = dk.firstBeat + b * bl, x = mid + (t - pos) * PX_PER_SEC; if (!(x <= ww)) break;
-        const bar = ((b % 4) + 4) % 4 === 0; g.fillStyle = bar ? 'rgba(255,255,255,.75)' : 'rgba(255,255,255,.25)';
-        g.beginPath(); g.arc(x, base + 7, bar ? 2.2 : 1.3, 0, 7); g.fill();
-      }
-    }
-    // hot cues
-    g.font = '10px ' + getComputedStyle(document.body).fontFamily; g.textAlign = 'center';
-    dk.hotCues.forEach((c, i) => {
-      if (c == null) return; const x = mid + (c - pos) * PX_PER_SEC; if (x < -10 || x > ww + 10) return;
-      g.strokeStyle = 'rgba(255,255,255,.4)'; g.lineWidth = 1; g.beginPath(); g.moveTo(x, 12); g.lineTo(x, base); g.stroke();
-      g.fillStyle = '#fff'; g.beginPath(); g.arc(x, 7, 6, 0, 7); g.fill();
-      g.fillStyle = '#17130f'; g.fillText(i + 1, x, 10.5);
-    });
-    // cue point
-    const cx = mid + (dk.cuePoint - pos) * PX_PER_SEC;
-    if (cx > -5 && cx < ww + 5) { g.fillStyle = 'rgba(255,170,90,.9)'; g.beginPath(); g.moveTo(cx - 5, base); g.lineTo(cx + 5, base); g.lineTo(cx, base - 7); g.fill(); }
-    // playhead
-    g.strokeStyle = '#e6f45a'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(mid, 4); g.lineTo(mid, base); g.stroke();
-    const ip = Math.floor(pos * z.perSec), hy = base - 4 - (z.data[ip] || 0) * (base - 10);
-    g.fillStyle = '#e6f45a'; g.shadowColor = '#e6f45a'; g.shadowBlur = 10; g.beginPath(); g.arc(mid, hy, 4.5, 0, 7); g.fill(); g.shadowBlur = 0;
-  }
-  function setupWaveScrub() {
-    const c = $('#wave'); let sx = 0, sp = 0, wasPlaying = false, active = false;
-    c.addEventListener('pointerdown', e => { const dk = deck(); if (!dk.buffer) return; active = true; c.setPointerCapture(e.pointerId); sx = e.clientX; sp = dk.position(); wasPlaying = dk.playing; if (wasPlaying) dk.pause(); });
-    c.addEventListener('pointermove', e => { if (!active) return; deck().seek(sp - (e.clientX - sx) / PX_PER_SEC); });
-    const up = () => { if (!active) return; active = false; if (wasPlaying) deck().play(); };
-    c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
-    const ov = $('#overview');
-    const seekOv = e => { const dk = deck(); if (!dk.buffer) return; const r = ov.getBoundingClientRect(); dk.seek(clamp((e.clientX - r.left) / r.width, 0, 1) * dk.duration); };
-    ov.addEventListener('pointerdown', e => { ov.setPointerCapture(e.pointerId); seekOv(e); });
-    ov.addEventListener('pointermove', e => { if (ov.hasPointerCapture(e.pointerId)) seekOv(e); });
   }
   let ovKey = '';
   function drawOverview() {
@@ -469,7 +244,7 @@
       setText($('#otherDeck'), o.buffer ? `Deck ${oid} · ${o.effectiveBPM ? o.effectiveBPM.toFixed(1) + ' BPM · ' : ''}${o.playing ? 'playing' : 'paused'}${o.syncOn ? ' · sync' : ''}${mixer.masterDeck() === o && (o.syncOn || dk.syncOn) ? ' · master' : ''} · ${fmt(o.duration - o.position())} left` : `Deck ${oid} · empty`);
       // redraw the waveform only when something visible changed
       const wk = cur + pos.toFixed(3) + dk.hotCues.join() + JSON.stringify(dk.loop) + dk.cuePoint + ww + (zoom[cur] ? 1 : 0);
-      if (wk !== waveKey) { waveKey = wk; drawWave(); drawOverview(); }
+      if (wk !== waveKey) { waveKey = wk; drawWave(wctx, dk, zoom[cur], ww, wh, PX_PER_SEC); drawOverview(); }
     }
     drawMeters();
     if (mixer.recorder) setText($('#recTime'), 'REC ' + fmt((Date.now() - mixer.recStarted) / 1000));
@@ -500,16 +275,14 @@
       catch (e) { toast(e.message); }
       return;
     }
-    btn.classList.remove('recording'); setText($('#recTime'), '');
-    const r = await mixer.stopRecording(); if (!r) return;
-    const name = `PocketDJ-mix-${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')}.${r.ext}`;
+    btn.classList.remove('recording');
+    const r = await mixer.stopRecording(); setText($('#recTime'), ''); if (!r) return;
+    const name = mixFileName(r.ext);
     const file = new File([r.blob], name, { type: r.blob.type });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file], title: 'PocketDJ mix' }); return; } catch (e) { if (e.name === 'AbortError') return; }
     }
-    const a = document.createElement('a'); a.href = URL.createObjectURL(r.blob); a.download = name;
-    document.body.appendChild(a); a.click(); a.remove();
-    toast('Mix saved: ' + name);
+    downloadBlob(r.blob, name);
   }
 
   // ---------------- keyboard (handy on desktop / with a BT keyboard) ----------------
@@ -540,25 +313,10 @@
       b.onclick = async () => { deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; hint.textContent = ''; };
       hint.appendChild(b);
     });
-    if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-      const hadController = !!navigator.serviceWorker.controller;
-      navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
-      // a new version took over: reload once so the fresh code runs (only before audio has started)
-      navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !mixer) location.reload(); });
-    }
+    registerSW(() => !!mixer);
   }
 
   // ---------------- boot ----------------
-  // a real (non-empty) silent WAV; an empty one with loop=true spins the media element in a tight loop
-  function silentWav(sec) {
-    const sr = 8000, n = sr * sec, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
-    const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
-    w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true);
-    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, sr, true);
-    v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true);
-    for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
-    return new Blob([buf], { type: 'audio/wav' });
-  }
   let a;
   function boot() {
     mixer = new DJ.Mixer();
@@ -570,7 +328,7 @@
       a.loop = true; a.volume = 0.001; a.setAttribute('playsinline', ''); a.play().catch(() => {});
     } catch (e) {}
     mixer.resume();
-    buildWheel(); setupJog(); buildMixer(); setupLoading(); setupTransport(); setupWaveScrub(); setupKeys();
+    buildWheel(); setupJog($('#wheel'), deck); buildMixer(); setupLoading(); setupTransport(); setupWaveScrub($('#wave'), $('#overview'), deck, () => PX_PER_SEC); setupKeys();
     setView('A');
     sizeWave(); window.addEventListener('resize', sizeWave);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) mixer.resume(); });

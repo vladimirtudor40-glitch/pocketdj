@@ -1,0 +1,137 @@
+/* PocketDJ desktop layout; builds on style.css */
+body.pc { overflow: auto; }
+.desk { position: relative; z-index: 1; height: 100vh; min-width: 1160px; min-height: 560px; padding: 8px 14px 14px;
+  display: grid; grid-template-rows: 40px auto auto minmax(0, 1fr); gap: 10px; }
+.desk .glass { border-radius: 24px; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 1px 0 rgba(255,255,255,.1); }
+.desk .top { height: 40px; }
+.desk .top-right { gap: 12px; }
+.cap-label { font-size: 11px; letter-spacing: 1.2px; color: var(--dim); }
+#masterVol { width: 110px; flex: none; }
+#masterVol .cap { width: 18px; height: 18px; margin: -9px 0 0 -9px; box-shadow: none; }
+#meter { width: 120px; height: 8px; }
+.pill:hover { background: rgba(255,255,255,.24); }
+.pill.lime:hover, .pill.on:hover { background: #f0fb7c; }
+.pill.ghost { background: none; border-color: transparent; color: var(--dim); }
+.pill.recording { background: #ff5a4a; border-color: #ff5a4a; }
+.start-card a { color: var(--dim); }
+:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+
+/* ---------- waveforms ---------- */
+.waves { padding: 8px 16px 4px; }
+.lane { display: flex; align-items: center; gap: 14px; }
+.lane + .lane { border-top: 1px solid rgba(255,255,255,.08); padding-top: 4px; }
+.lane-id { width: 14px; font-size: 18px; font-weight: 300; color: var(--lime); text-align: center; }
+.lane-w { flex: 1; min-width: 0; }
+.desk .wave { height: clamp(46px, 8vh, 104px); margin: 0; cursor: grab; }
+.desk .wave:active { cursor: grabbing; }
+.desk .overview { margin: 0; cursor: pointer; }
+
+/* ---------- decks ---------- */
+.console { display: grid; grid-template-columns: minmax(0, 1fr) 356px minmax(0, 1fr); gap: 10px; }
+.deck { padding: 14px 16px 12px; display: grid; gap: 10px 16px; align-items: center; min-width: 0;
+  grid-template-columns: 34px auto minmax(0, 1fr); grid-template-rows: auto auto; grid-template-areas: "tempo wheel info" "loops loops loops"; }
+.deck[data-deck="B"] { grid-template-columns: minmax(0, 1fr) auto 34px; grid-template-areas: "info wheel tempo" "loops loops loops"; }
+.deck.over, .lib.over { border-color: var(--lime); background: rgba(230,244,90,.1); }
+.deck.loading .wheel { opacity: .4; pointer-events: none; }
+.d-tempo { grid-area: tempo; align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--dim); font-size: 14px; line-height: 1; }
+.desk .fader.v { width: 34px; min-height: 0; }
+.desk .fader.v .cap { width: 32px; height: 14px; margin: -7px 0 0 -16px; }
+.fader.v .tick { position: absolute; top: 50%; left: 50%; height: 2px; width: 16px; margin: -1px 0 0 -8px; background: rgba(255,255,255,.3); border-radius: 1px; }
+.deck .wheel { grid-area: wheel; position: static; transform: none; width: clamp(196px, 27vh, 320px); height: clamp(196px, 27vh, 320px); }
+.deck .seg text { font-size: 13px; }
+.deck .seg .hc-n { font-size: 22px; }
+.deck .seg:hover path.shape { opacity: .17; }
+.deck .seg.active path.shape { opacity: .28; }
+.d-info { grid-area: info; min-width: 0; }
+.d-info .label b { font-size: 26px; font-weight: 300; color: var(--lime); }
+.d-info .label { overflow: hidden; }
+.d-state { overflow: hidden; text-overflow: ellipsis; letter-spacing: .2px; color: var(--dim); white-space: nowrap; }
+.d-title { font-size: 15px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-info .big { line-height: 1.15; margin-top: 4px; }
+.d-info .sub { display: flex; gap: 10px; white-space: nowrap; }
+.d-info .phase { margin: 8px 0; width: 100%; max-width: 150px; }
+.d-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-width: 440px; }
+.d-btns .pill { padding: 8px 4px; white-space: nowrap; }
+.d-loops { grid-area: loops; display: flex; align-items: center; gap: 6px; }
+.d-loops .cap-label { margin-right: 4px; }
+.desk .chip { height: 34px; border-radius: 12px; font-size: 14px; padding: 0; min-width: 0; }
+.desk .chip:hover:not(.on) { background: rgba(255,255,255,.16); }
+
+/* ---------- mixer ---------- */
+.mix { padding: 14px 16px 8px; display: flex; flex-direction: column; min-height: 0; }
+.mix-chs { flex: 1; min-height: 0; display: flex; gap: 18px; }
+.mch { flex: 1; display: flex; gap: 6px; min-width: 0; }
+.mch[data-ch="B"] { flex-direction: row-reverse; }
+.m-knobs { flex: 1; display: grid; grid-template-columns: 1fr 1fr; align-content: center; gap: clamp(8px, 3vh, 34px) 4px; }
+.desk .knob svg { width: 48px; height: 48px; }
+.desk .knob span { letter-spacing: .8px; }
+.desk .knob, .desk .fader { cursor: pointer; }
+.mch .vf { width: 34px; flex: none; }
+.mch .vu { width: 5px; border-radius: 3px; background: rgba(255,255,255,.1); position: relative; overflow: hidden; flex: none; }
+.mch .vu i { position: absolute; left: 0; right: 0; bottom: 0; background: linear-gradient(to top, var(--lime), #fff 85%, #ff6b5a); height: 0; }
+.mix .xf-row { flex: none; display: flex; align-items: center; gap: 22px; margin-top: 8px; color: var(--dim); font-size: 13px; }
+.mix #xfader { height: 34px; }
+.mix #xfader .cap { width: 26px; height: 26px; margin: -13px 0 0 -13px; }
+
+/* ---------- library ---------- */
+.lib { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.lib-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 12px 8px; }
+.lib-bar input { flex: 1; max-width: 380px; font: inherit; font-size: 14px; color: var(--ink); background: rgba(0,0,0,.25); border: 1px solid var(--stroke); border-radius: 999px; padding: 6px 14px; user-select: text; -webkit-user-select: text; }
+.lib-bar input::placeholder { color: var(--dim); }
+.lib-bar input:focus { outline: none; border-color: var(--lime); }
+.lib-count { font-size: 13px; color: var(--dim); margin: 0 auto 0 6px; }
+.lib-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 90px 92px; align-items: center; height: 32px; padding: 0 16px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.lib-head { flex: none; height: 24px; font-size: 12px; color: var(--dim); border-bottom: 1px solid rgba(255,255,255,.08); }
+.lib-head button { text-align: left; padding: 0; }
+.lib-head button:hover { color: var(--ink); }
+.lib-head button::after { content: " " attr(data-dir); color: var(--lime); }
+.lib-list { flex: 1; min-height: 0; overflow-y: scroll; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; outline: none; }
+.lib-list .lib-row { content-visibility: auto; contain-intrinsic-height: 32px; cursor: default; }
+.lib-list .lib-row:hover { background: rgba(255,255,255,.06); }
+.lib-list .lib-row.sel { background: rgba(255,255,255,.14); }
+.l-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 16px; }
+.l-load { display: flex; gap: 6px; }
+.l-load button { width: 34px; height: 24px; padding: 0; border-radius: 8px; font-size: 12px; background: rgba(255,255,255,.08); }
+.l-load button:hover { background: rgba(255,255,255,.24); }
+.l-load button.on { background: var(--lime); color: #17130f; }
+.lib-empty { display: none; }
+.lib.empty .lib-head, .lib.empty .lib-list, .lib.empty #libClear, .lib.empty #search { display: none; }
+.lib.empty .lib-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding-bottom: 14px; font-size: 14px; color: var(--dim); }
+.lib-empty b { font-weight: 400; font-size: 17px; color: var(--ink); }
+
+/* ---------- shortcuts ---------- */
+.help { color: var(--ink); background: #2a211a; border-radius: 24px; padding: 24px 28px; max-width: 560px; }
+.help::backdrop { background: rgba(10,8,6,.6); }
+.help h2 { font-weight: 300; font-size: 26px; margin: 0 0 10px; }
+.help table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.help th { text-align: left; font-weight: 400; color: var(--lime); }
+.help td, .help th { padding: 5px 0; }
+.help p { font-size: 14px; line-height: 1.7; color: var(--dim); margin: 12px 0; }
+.help kbd { font: inherit; font-size: 12px; color: var(--ink); background: rgba(255,255,255,.12); border-radius: 6px; padding: 2px 7px; }
+
+/* ---------- window sizes ---------- */
+@media (min-width: 1600px) { .d-btns { grid-template-columns: repeat(4, 1fr); } }
+@media (max-width: 1340px) {
+  .console { grid-template-columns: minmax(0, 1fr) 316px minmax(0, 1fr); }
+  .deck { column-gap: 12px; padding-left: 12px; padding-right: 12px; }
+  .deck .wheel { width: 184px; height: 184px; }
+  .desk .knob svg { width: 42px; height: 42px; }
+  .mch .vf { width: 32px; }
+  .mix { padding-left: 12px; padding-right: 12px; }
+  .mix-chs { gap: 10px; }
+  .mch { gap: 4px; }
+}
+/* laptops with display scaling: keep room for the song list; nudging stays on the platter and the keys */
+@media (max-height: 720px) {
+  .desk { gap: 8px; }
+  .desk .wave { height: 42px; }
+  .deck { row-gap: 8px; padding-top: 10px; padding-bottom: 10px; }
+  .deck .wheel { width: 180px; height: 180px; }
+  .mix { padding-top: 10px; padding-bottom: 4px; }
+  .desk .chip { height: 30px; }
+  .d-info .big { font-size: 34px; }
+  .d-info .phase { margin: 4px 0; }
+  .b-slow, .b-fast { display: none; }
+  .lib-bar { padding: 8px 12px 4px; }
+  .lib-list .lib-row { height: 28px; }
+}
