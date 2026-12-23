@@ -1,20 +1,21 @@
 /* PocketDJ UI */
 (function () {
   'use strict';
-  const { $, clamp, NS, fmt, toast, setText, setAttr, Fader, Knob, sectorPath, setupJog, haptic, holdBtn,
+  const { $, clamp, NS, fmt, toast, setText, setAttr, Fader, Knob, FxPad, sectorPath, setupJog, haptic, holdBtn, keyText,
     buildZoom, drawWave, setupWaveScrub, silentWav, mixFileName, downloadBlob, registerSW } = window.UI;
 
-  let mixer, cur = 'A', view = 'A', seg = 'tempo', delMode = false;
+  let mixer, music, lib, auto, xf, cur = 'A', view = 'A', seg = 'tempo', delMode = false;
   const ui = { A: { hi: 0, mid: 0, low: 0, filter: 0, vol: 0.85 }, B: { hi: 0, mid: 0, low: 0, filter: 0, vol: 0.85 } };
   const zoom = {}; // per-deck high-res peaks
   const PX_PER_SEC = 34;
 
   // ---------------- wheel segments ----------------
   const SEGS = [
-    { id: 'tempo', label: 'Tempo', icon: 'i-tempo', a0: -32, a1: 40 },
-    { id: 'loop', label: 'Loop', icon: 'i-loop', a0: 44, a1: 116 },
-    { id: 'cues', label: 'Hot cues', icon: 'i-cues', a0: 120, a1: 192 },
-    { id: 'fx', label: 'EQ / Filter', icon: 'i-fx', a0: 196, a1: 268 },
+    { id: 'tempo', label: 'Tempo', icon: 'i-tempo', a0: -32, a1: 25 },
+    { id: 'loop', label: 'Loop', icon: 'i-loop', a0: 29, a1: 86 },
+    { id: 'cues', label: 'Hot cues', icon: 'i-cues', a0: 90, a1: 147 },
+    { id: 'fx', label: 'EQ / Filter', icon: 'i-fx', a0: 151, a1: 208 },
+    { id: 'effects', label: 'Effects', icon: 'i-wave', a0: 212, a1: 269 },
   ];
   function buildWheel() {
     const g = $('#segments');
@@ -50,9 +51,9 @@
   const other = () => mixer.decks[cur === 'A' ? 'B' : 'A'];
 
   // ---------------- bottom-card panels ----------------
-  let tempoFader, fxKnobs = {};
+  let tempoFader, fxKnobs = {}, fxPads = [];
   function buildPanel() {
-    const p = $('#panel'); p.innerHTML = ''; fxKnobs = {}; tempoFader = null;
+    const p = $('#panel'); p.innerHTML = ''; fxKnobs = {}; tempoFader = null; fxPads = [];
     const dk = deck();
     if (seg === 'tempo') {
       p.innerHTML = '<div class="row"><div id="tf"></div></div><div class="row"><button class="chip sm" id="bendL">◀ SLOW</button><button class="chip sm" id="t0">0%</button><button class="chip sm" id="bendR">FAST ▶</button></div>';
@@ -73,6 +74,9 @@
         '<div class="cap" style="margin-top:8px">TAP AN EMPTY PAD TO SET A CUE · TAP A SET PAD TO JUMP</div>';
       p.querySelectorAll('.hc').forEach(b => b.onclick = () => { dk.hotCue(+b.dataset.i, delMode); if (delMode) { delMode = false; } haptic(); });
       $('#hcDel').onclick = () => { delMode = !delMode; refreshPanel(); };
+    } else if (seg === 'effects') {
+      p.innerHTML = '<div class="fx-grid"></div><div class="cap" style="margin-top:8px">TAP TO SWITCH ON · DRAG FOR THE AMOUNT</div>';
+      fxPads = DJ.FX.map(f => FxPad(p.firstChild, dk.fx, f));
     } else if (seg === 'fx') {
       p.innerHTML = '<div class="knobs" id="fxk"></div>';
       const k = $('#fxk'), u = ui[cur];
@@ -110,7 +114,7 @@
       c.filter = Knob(el.querySelector('.k2'), { label: 'FILT', min: -1, max: 1, value: u.filter, centre: 0, onChange: v => setFilter(id, v) });
       c.vol = Fader(el.querySelector('.vf'), { min: 0, max: 1, value: u.vol, vertical: true, reset: 0.85, onChange: v => setVol(id, v) });
     });
-    const xf = Fader($('#xfader'), { min: 0, max: 1, value: 0.5, center: true, reset: 0.5, onChange: v => mixer.setCrossfader(v) });
+    xf = Fader($('#xfader'), { min: 0, max: 1, value: 0.5, center: true, reset: 0.5, onChange: v => mixer.setCrossfader(v) });
     $('#xfCenter').onclick = () => { xf.set(0.5); mixer.setCrossfader(0.5); };
   }
   function syncMixerCtl() {
@@ -121,15 +125,15 @@
   function setView(v) {
     view = v;
     document.querySelectorAll('.rb[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === v));
-    const isMixer = v === 'mixer';
-    $('#mixerView').hidden = !isMixer;
-    $('#deckView').classList.toggle('mixer-mode', isMixer);
-    // keep the rail visible in mixer view by moving it
+    const pages = { mixer: $('#mixerView'), music: $('#musicView') }, page = pages[v];
+    Object.values(pages).forEach(p => { p.hidden = p !== page; });
+    // keep the rail visible in every view by moving it
     const rail = $('#rail');
-    rail.classList.toggle('h', isMixer);
-    (isMixer ? $('#mixerRail') : $('.wheel-wrap')).appendChild(rail);
-    $('#deckView').hidden = isMixer;
-    if (isMixer) { syncMixerCtl(); return; }
+    rail.classList.toggle('h', !!page);
+    (page ? page.querySelector('.mixer-rail') : $('.wheel-wrap')).appendChild(rail);
+    $('#deckView').hidden = !!page;
+    if (v === 'mixer') syncMixerCtl();
+    if (page) return;
     cur = v;
     $('#deckTitle').innerHTML = `Deck <b>${cur}</b>`;
     setText($('#cardDeck'), 'DECK ' + cur);
@@ -139,31 +143,47 @@
   }
   function updateTrackInfo() {
     const dk = deck();
-    setText($('#trackName'), dk.title || 'Tap the folder to load a song');
+    setText($('#trackName'), dk.title || 'Tap the folder to pick a song');
     ['A', 'B'].forEach(id => { const t = document.querySelector(`[data-title="${id}"]`); if (t) t.textContent = mixer.decks[id].title || '—'; });
   }
 
   // ---------------- loading ----------------
+  const loaded = { A: null, B: null }, loading = {};
+  // resolves to true once the song is on the deck
+  async function loadSong(song, id) {
+    const dk = mixer.decks[id];
+    if (loading[id]) { toast(`Deck ${id} is still loading`); return false; }
+    if (dk.playing) { toast(`Deck ${id} is playing. Pause it first to load a new song.`); return false; }
+    loading[id] = true; let ok = false;
+    if (!auto.on) toast('Loading ' + song.title + '…', 6000);
+    try {
+      const file = await music.file(song);
+      zoom[id] = null;
+      await dk.load(song, file, song.info);
+      zoom[id] = buildZoom(dk.buffer);
+      loaded[id] = song; if (!song.info) music.learned(song, dk.info);
+      const k = dk.keyLabel(); ok = true;
+      if (!auto.on) toast(`Deck ${id}: ` + ([dk.bpm && dk.bpm.toFixed(1) + ' BPM', k && `${k.code} · ${k.name}`].filter(Boolean).join(', ') || 'loaded'));
+    } catch (err) { console.error(err); toast(`Couldn't read ${song.title}. Try MP3, M4A or WAV.`); }
+    loading[id] = false;
+    lib.setLoaded(loaded); updateTrackInfo(); if (cur === id) buildPanel();
+    return ok;
+  }
   function setupLoading() {
     ['A', 'B'].forEach(id => {
-      const inp = $('#file' + id), dk = mixer.decks[id];
-      inp.addEventListener('change', async () => {
-        const f = inp.files && inp.files[0]; inp.value = '';
-        if (!f) return;
-        if (dk.playing && !confirmLoad(id)) return;
-        toast('Loading ' + f.name + '…', 6000);
-        try {
-          await dk.load(f);
-          zoom[id] = buildZoom(dk.buffer);
-          toast(dk.bpm ? `Deck ${id}: ${dk.bpm.toFixed(1)} BPM` : `Deck ${id} loaded`);
-        } catch (err) { console.error(err); toast("Couldn't read that file. Try MP3, M4A or WAV."); }
-        updateTrackInfo(); buildPanel();
-      });
+      const dk = mixer.decks[id];
       dk.on('state', () => { if (!$('#deckView').hidden && cur === id) refreshPanel(); });
+      dk.fx.onchange = () => { if (cur === id) fxPads.forEach(p => p.draw()); };
     });
-    $('#loadBtn').onclick = () => $('#file' + cur).click();
+    music = new Music({ onError: t => toast(t, 4000) }); window.__music = music;
+    let refreshAuto = () => {};
+    lib = new PhoneLibrary({ music, onLoad: loadSong, onView: () => refreshAuto() });
+    auto = new Automix({ mixer, music, load: loadSong, setXF: v => { xf.set(v); mixer.setCrossfader(v); }, getXF: () => xf.get(),
+      onSwap: (from, to) => { if (view === from) setView(to); } }); // stay on the deck that plays
+    window.__auto = auto;
+    refreshAuto = bindAutomix(auto, () => ({ list: lib.view, song: null }));
+    music.init();
   }
-  function confirmLoad(id) { toast(`Deck ${id} is playing. Pause it first to load a new song.`); return false; }
 
   // ---------------- waveform + overview ----------------
   let wctx, ww = 0, wh = 0;
@@ -232,13 +252,15 @@
       setText($('#timeText'), fmt(pos) + ' / ' + fmt(dk.duration) + (dk.duration ? '  −' + fmt(dk.duration - pos) : ''));
       const m = mixer.masterDeck(), isM = m === dk;
       setText($('#stateText'), (!dk.buffer ? 'Empty' : dk.playing ? (dk.loop ? 'Looping' : 'Playing') : 'Paused') + (isM && (dk.syncOn || other().syncOn) ? ' · Master' : ''));
-      $('#syncBtn').classList.toggle('on', dk.syncOn);
+      $('#syncBtn').classList.toggle('on', dk.syncOn); $('#keyBtn').classList.toggle('on', dk.keyOn);
+      const k = dk.keyLabel();
+      setText($('#keyVal'), k ? keyText(k) : '');
       const off = mixer.phaseOffset(dk), pm = $('#phase'), pd = $('#phaseDot');
       pm.classList.toggle('on', off != null && dk.playing);
       const pl = (50 + (off || 0) * 100).toFixed(1) + '%';
       if (pd._l !== pl) { pd._l = pl; pd.style.left = pl; }
       pd.classList.toggle('locked', off != null && Math.abs(off) < 0.03);
-      if (tempoFader && dk.syncOn) tempoFader.set(dk.tempo);
+      if (tempoFader && (dk.syncOn || auto.on)) tempoFader.set(dk.tempo);
       $('#stateDot').classList.toggle('on', dk.playing);
       const o = other(), oid = cur === 'A' ? 'B' : 'A';
       setText($('#otherDeck'), o.buffer ? `Deck ${oid} · ${o.effectiveBPM ? o.effectiveBPM.toFixed(1) + ' BPM · ' : ''}${o.playing ? 'playing' : 'paused'}${o.syncOn ? ' · sync' : ''}${mixer.masterDeck() === o && (o.syncOn || dk.syncOn) ? ' · master' : ''} · ${fmt(o.duration - o.position())} left` : `Deck ${oid} · empty`);
@@ -264,6 +286,12 @@
       const m = mixer.masterDeck();
       toast(!dk.syncOn ? `Sync off on deck ${dk.id}` : m && m !== dk ? `Deck ${dk.id} follows deck ${m.id} (${m.effectiveBPM.toFixed(1)} BPM)` : `Sync on. Deck ${dk.id} will follow whichever deck is playing first`);
     };
+    $('#keyBtn').onclick = () => {
+      const dk = deck(); haptic();
+      if (!dk.setKey(!dk.keyOn)) { toast("This phone can't change the key. Update its system or browser."); return; }
+      const m = mixer.masterDeck(), k = dk.keyLabel();
+      toast(!dk.keyOn ? `Key follows the tempo again on deck ${dk.id}` : m && m !== dk && k ? `Deck ${dk.id} moved to ${k.code} · ${k.name}, the key of deck ${m.id}` : `Deck ${dk.id} keeps its key at any tempo`);
+    };
     document.querySelectorAll('.rb[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
     $('#recBtn').onclick = toggleRec;
   }
@@ -288,7 +316,7 @@
   // ---------------- keyboard (handy on desktop / with a BT keyboard) ----------------
   function setupKeys() {
     window.addEventListener('keydown', e => {
-      if (e.repeat) return;
+      if (e.repeat || document.querySelector('dialog[open]')) return;
       const k = e.key.toLowerCase();
       if (k === ' ') { e.preventDefault(); deck().toggle(); }
       else if (k === 'a' || k === 'b') setView(k.toUpperCase());
