@@ -115,6 +115,51 @@
     return { set, get: () => value };
   }
 
+  // ---------------- effect pad ----------------
+  // tap = on/off, drag sideways = amount
+  function FxPad(parent, fx, def) {
+    const b = document.createElement('button'); b.className = 'chip fxp'; b.title = 'Click to switch on, drag sideways for the amount';
+    b.innerHTML = '<i></i><span></span>'; b.lastChild.textContent = def.label; parent.appendChild(b);
+    let x0 = 0, a0 = 0, moved = false;
+    const st = () => fx.state[def.id];
+    const draw = () => { b.firstChild.style.width = st().amount * 100 + '%'; b.classList.toggle('on', st().on); b.setAttribute('aria-pressed', st().on); };
+    b.addEventListener('pointerdown', e => { b.setPointerCapture(e.pointerId); x0 = e.clientX; a0 = st().amount; moved = false; });
+    b.addEventListener('pointermove', e => {
+      if (!b.hasPointerCapture(e.pointerId)) return;
+      const d = e.clientX - x0; if (!moved && Math.abs(d) < 6) return;
+      moved = true; fx.set(def.id, true, clamp(a0 + d / b.offsetWidth, 0.05, 1));
+    });
+    b.addEventListener('click', () => { if (!moved) { fx.set(def.id, !st().on); haptic(); } moved = false; });
+    onWheel(b, d => fx.set(def.id, st().on, clamp(st().amount + d * 0.05, 0.05, 1)));
+    draw();
+    return { draw };
+  }
+
+  // ---------------- small dialogs ----------------
+  // ask({ title, text, input, ok }) -> Promise of the typed text (or true), null when cancelled
+  function ask(o) {
+    const d = document.createElement('dialog'); d.className = 'help glass ask';
+    d.innerHTML = '<form method="dialog"><h2></h2><p></p><input type="text" maxlength="60" autocomplete="off"><div class="ask-btns"><button class="pill sm" value="" type="button">CANCEL</button><button class="pill sm lime" value="ok"></button></div></form>';
+    d.querySelector('h2').textContent = o.title;
+    const p = d.querySelector('p'), i = d.querySelector('input'), [no, ok] = d.querySelectorAll('button');
+    p.textContent = o.text || ''; p.hidden = !o.text; i.hidden = o.input == null; i.value = o.input || ''; ok.textContent = o.ok || 'OK';
+    no.onclick = () => d.close('');
+    document.body.appendChild(d); d.showModal(); if (!i.hidden) i.select();
+    return new Promise(res => d.addEventListener('close', () => { d.remove(); const v = i.hidden ? true : i.value.trim(); res(d.returnValue === 'ok' && v ? v : null); }));
+  }
+  // menu(title, [{ label, warn, run }])
+  function menu(title, items) {
+    const d = document.createElement('dialog'); d.className = 'help glass menu'; d.innerHTML = '<h2></h2>'; d.firstChild.textContent = title;
+    items.forEach(it => { const b = document.createElement('button'); b.textContent = it.label; if (it.warn) b.className = 'warn'; b.onclick = () => { d.close(); it.run(); }; d.appendChild(b); });
+    d.addEventListener('click', e => { if (e.target === d) d.close(); }); d.addEventListener('close', () => d.remove());
+    document.body.appendChild(d); d.showModal();
+  }
+  async function newPlaylist(music, songs) {
+    const name = await ask({ title: 'New playlist', input: 'Playlist ' + (music.playlists.length + 1), ok: 'CREATE' }); if (!name) return null;
+    const p = music.create(name); if (songs && songs.length) { music.addTo(p.id, songs); toast(`Added to ${name}`); }
+    return p;
+  }
+
   // ---------------- wheel geometry ----------------
   function sectorPath(a0, a1, r0, r1) {
     const P = (a, r) => [160 + r * Math.sin(a * Math.PI / 180), 160 - r * Math.cos(a * Math.PI / 180)];
@@ -155,6 +200,9 @@
     const end = () => { if (jogging) { jogging = false; clearTimeout(decay); deck().setBend(0); } };
     svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
   }
+
+  // deck.keyLabel() as text, e.g. "8A · Am +2"
+  const keyText = k => `${k.code} · ${k.name}${k.shift ? ` ${k.shift > 0 ? '+' : '−'}${Math.abs(k.shift)}` : ''}`;
 
   function haptic() { if (navigator.vibrate) navigator.vibrate(8); }
   function holdBtn(btn, down, up) {
@@ -276,6 +324,6 @@
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !started()) location.reload(); });
   }
 
-  window.UI = { $, clamp, NS, fmt, toast, setText, setAttr, onWheel, Fader, Knob, sectorPath, setupJog, haptic, holdBtn,
+  window.UI = { $, clamp, NS, fmt, toast, setText, setAttr, onWheel, Fader, Knob, FxPad, ask, menu, newPlaylist, sectorPath, setupJog, haptic, holdBtn, keyText,
     buildZoom, drawWave, setupWaveScrub, silentWav, mixFileName, downloadBlob, registerSW };
 })();

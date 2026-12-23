@@ -1,102 +1,47 @@
 /* PocketDJ audio engine: layout-independent.
- * Exposes window.DJ = { Mixer, Deck, detectBPM }.
+ * Exposes window.DJ = { Mixer, Deck, Keys, FX, analyseBuffer }.
  */
 (function () {
   'use strict';
 
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-  // ---------- BPM detection ----------
-  // 1) bass onset envelope over the whole track, 2) coarse tempo by autocorrelation,
-  // 3) refine tempo (0.01 BPM) and beat phase by fitting a beat grid to the whole track.
-  function onsetEnvelope(buffer, fps) {
-    const sr = buffer.sampleRate;
-    const ch0 = buffer.getChannelData(0);
-    const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
-    const len = Math.min(buffer.length, sr * 480);
-    const hop = sr / fps;
-    const n = Math.floor(len / hop);
-    const env = new Float32Array(n);
-    // two-pole lowpass ~120 Hz isolates the kick
-    const a = Math.exp(-2 * Math.PI * 200 / sr);
-    // envelope follower (fast attack, slower release) so low-frequency cycles don't ripple the curve
-    const att = 1 - Math.exp(-1 / (0.002 * sr)), rel = Math.exp(-1 / (0.06 * sr));
-    let l1 = 0, l2 = 0, fol = 0, idx = 0;
-    for (let i = 0; i < n; i++) {
-      const end = Math.floor((i + 1) * hop);
-      for (; idx < end; idx++) {
-        const s = (ch0[idx] + ch1[idx]) * 0.5;
-        l1 = a * l1 + (1 - a) * s; l2 = a * l2 + (1 - a) * l1;
-        const r = Math.abs(l2);
-        fol = r > fol ? fol + (r - fol) * att : fol * rel;
-      }
-      env[i] = fol;
+  // ---------- song analysis (analysis.js in a worker, so nothing stutters) ----------
+  let worker, jobId = 0; const jobs = {};
+  function analyseBuffer(buffer) {
+    // mono, and about 22 kHz: enough for tempo and key
+    const l = buffer.getChannelData(0), r = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : l;
+    const f = buffer.sampleRate >= 40000 ? 2 : 1, data = new Float32Array(Math.floor(buffer.length / f));
+    if (f === 2) for (let i = 0, j = 0; i < data.length; i++, j += 2) data[i] = (l[j] + r[j] + l[j + 1] + r[j + 1]) * 0.25;
+    else for (let i = 0; i < data.length; i++) data[i] = (l[i] + r[i]) * 0.5;
+    if (!worker) {
+      worker = new Worker('analysis.js');
+      worker.onmessage = e => { const j = jobs[e.data.id]; delete jobs[e.data.id]; if (j) e.data.info ? j.res(e.data.info) : j.rej(new Error(e.data.error)); };
+      worker.onerror = () => { Object.keys(jobs).forEach(k => { jobs[k].rej(new Error('analysis failed')); delete jobs[k]; }); worker = null; };
     }
-    const on = new Float32Array(n);
-    for (let i = 1; i < n; i++) on[i] = Math.max(0, env[i] - env[i - 1]);
-    // remove slow local average so loud sections don't dominate
-    const w = Math.round(fps * 0.5), out = new Float32Array(n);
-    let acc = 0;
-    for (let i = 0; i < n; i++) {
-      acc += on[i]; if (i >= w) acc -= on[i - w];
-      out[i] = Math.max(0, on[i] - acc / Math.min(i + 1, w));
-    }
-    return out;
+    return new Promise((res, rej) => { jobs[++jobId] = { res, rej }; worker.postMessage({ id: jobId, data, sr: buffer.sampleRate / f }, [data.buffer]); });
   }
 
-  function gridScore(on, fps, bpm, phaseFrames) {
-    const P = 60 * fps / bpm;
-    let s = 0;
-    for (let t = phaseFrames; t < on.length - 1; t += P) {
-      const i = Math.round(t);
-      s += Math.max(on[i - 1] || 0, on[i], on[i + 1]);
-    }
-    return s;
-  }
-
-  function bestPhase(on, fps, bpm) {
-    const P = 60 * fps / bpm;
-    let best = -1, ph = 0;
-    for (let f = 0; f < P; f += 0.5) { const s = gridScore(on, fps, bpm, f); if (s > best) { best = s; ph = f; } }
-    return { score: best, phase: ph };
-  }
-
-  function detectBPM(buffer) {
-    const fps = 200;
-    const on = onsetEnvelope(buffer, fps);
-    const n = on.length;
-    if (n < fps * 8) return null;
-    // coarse: autocorrelation over up to 90 s from the middle part
-    const s0 = Math.floor(Math.min(n * 0.15, fps * 30)), s1 = Math.min(n, s0 + fps * 90);
-    const minLag = Math.floor(fps * 60 / 180), maxLag = Math.ceil(fps * 60 / 70);
-    let best = 0, bestLag = 0; const sc = [];
-    for (let lag = minLag; lag <= maxLag; lag++) {
-      let s = 0;
-      for (let i = s0; i + lag < s1; i++) s += on[i] * on[i + lag];
-      for (let i = s0; i + 2 * lag < s1; i += 2) s += 0.5 * on[i] * on[i + 2 * lag];
-      sc[lag] = s; if (s > best) { best = s; bestLag = lag; }
-    }
-    if (!bestLag) return null;
-    let bpm = 60 * fps / bestLag;
-    while (bpm < 85) bpm *= 2;
-    while (bpm > 175) bpm /= 2;
-    // refine: coarse sweep ±2 BPM in 0.05 steps, then ±0.06 in 0.005 steps
-    let top = { bpm, score: -1, phase: 0 };
-    const sweep = (lo, hi, step) => {
-      for (let b = lo; b <= hi + 1e-9; b += step) {
-        const r = bestPhase(on, fps, b);
-        if (r.score > top.score) top = { bpm: b, score: r.score, phase: r.phase };
-      }
-    };
-    sweep(bpm - 2, bpm + 2, 0.05);
-    const c = top.bpm; sweep(c - 0.06, c + 0.06, 0.005);
-    bpm = Math.round(top.bpm * 100) / 100;
-    const ph = bestPhase(on, fps, bpm).phase;
-    const beatLen = 60 / bpm;
-    // envelope frame i covers audio up to (i+1)/fps; onset diff lands one frame late
-    const firstBeat = ((ph / fps) % beatLen + beatLen) % beatLen;
-    return { bpm, firstBeat };
-  }
+  // ---------- keys ----------
+  // A scale is the pitch class of its major tonic (C = 0), so A minor and C major are the same scale and mix cleanly.
+  const NOTES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const mod12 = v => ((v % 12) + 12) % 12;
+  const Keys = {
+    scaleOf: i => i && i.tonic != null ? mod12(i.tonic + (i.minor ? 3 : 0)) : null,
+    number: scale => (7 * scale + 7) % 12 + 1,                 // Camelot wheel number
+    code: (tonic, minor) => Keys.number(mod12(tonic + (minor ? 3 : 0))) + (minor ? 'A' : 'B'),
+    name: (tonic, minor) => NOTES[mod12(tonic)] + (minor ? 'm' : ''),
+    // smallest move from one scale to another, in semitones (-6..6)
+    shift: (from, to) => { const d = mod12(to - from); return d > 6 ? d - 12 : d; },
+    // steps around the circle of fifths: 0 same scale, 1 mixes well
+    distance: (a, b) => { const f = mod12(7 * (a - b)); return Math.min(f, 12 - f); },
+    // the scale that needs the least shifting over all songs
+    best(scales) {
+      let top = null, min = Infinity;
+      for (let t = 0; t < 12; t++) { const c = scales.reduce((s, v) => s + Keys.shift(v, t) ** 2, 0); if (c < min) { min = c; top = t; } }
+      return scales.length ? top : null;
+    },
+  };
 
   // ---------- waveform peaks (with low/high energy for colouring) ----------
   function computePeaks(buffer, bins) {
@@ -123,6 +68,64 @@
     return { peaks, lows };
   }
 
+  // ---------- effects ----------
+  // Four per deck, each with an on/off switch and an amount 0..1. Echo and reverb tails ring out after switching off.
+  const FX = [
+    { id: 'echo', label: 'ECHO', amount: 0.55 }, { id: 'reverb', label: 'REVERB', amount: 0.5 },
+    { id: 'flanger', label: 'FLANGER', amount: 0.7 }, { id: 'gate', label: 'GATE', amount: 1 },
+  ];
+  class Effects {
+    constructor(ctx, mixer) {
+      this.ctx = ctx;
+      this.state = {}; FX.forEach(f => { this.state[f.id] = { on: false, amount: f.amount }; });
+      const gain = v => { const g = ctx.createGain(); g.gain.value = v; return g; };
+      this.input = gain(1); this.output = gain(1);
+      // flanger: a copy with a slowly moving short delay
+      const pre = gain(1), fl = ctx.createDelay(0.05), depth = gain(0.0026);
+      fl.delayTime.value = 0.0032;
+      this.flWet = gain(0); this.lfo = ctx.createOscillator(); this.lfo.frequency.value = 0.25;
+      this.lfo.connect(depth); depth.connect(fl.delayTime); this.lfo.start();
+      this.flDry = gain(1);
+      this.input.connect(this.flDry); this.flDry.connect(pre); this.input.connect(fl); fl.connect(this.flWet); this.flWet.connect(pre);
+      this.dry = gain(1); pre.connect(this.dry); this.dry.connect(this.output);
+      // echo: half a beat, thinner with every repeat
+      this.echoSend = gain(0); this.delay = ctx.createDelay(2); this.delay.delayTime.value = 0.25; this.fb = gain(0.5);
+      const hp = ctx.createBiquadFilter(), lp = ctx.createBiquadFilter();
+      hp.type = 'highpass'; hp.frequency.value = 220; lp.type = 'lowpass'; lp.frequency.value = 5500;
+      pre.connect(this.echoSend); this.echoSend.connect(this.delay); this.delay.connect(hp); hp.connect(lp); lp.connect(this.output);
+      lp.connect(this.fb); this.fb.connect(this.delay);
+      // reverb: only connected while needed, it is the most work
+      this.revSend = gain(0); pre.connect(this.revSend);
+      this.conv = ctx.createConvolver(); this.conv.buffer = mixer.impulse(); this.revOn = false;
+    }
+    attachGate(from) {
+      this.gate = new AudioWorkletNode(this.ctx, 'pd-gate', { outputChannelCount: [2] });
+      from.connect(this.gate); this.gate.connect(this.input);
+    }
+    set(id, on, amount) {
+      const s = this.state[id]; s.on = on; if (amount != null) s.amount = amount;
+      const a = on ? s.amount : 0, t = this.ctx.currentTime, to = (p, v) => p.setTargetAtTime(v, t, 0.015);
+      if (id === 'echo') { to(this.echoSend.gain, a ? 0.35 + 0.55 * a : 0); if (on) to(this.fb.gain, 0.3 + 0.5 * a); }
+      else if (id === 'flanger') { to(this.flWet.gain, a * 0.75); to(this.flDry.gain, 1 - 0.3 * a); }
+      else if (id === 'gate') { if (this.gate) to(this.gate.parameters.get('depth'), a); }
+      else {
+        clearTimeout(this.revOff);
+        if (on && !this.revOn) { this.revSend.connect(this.conv); this.conv.connect(this.output); this.revOn = true; }
+        if (!on && this.revOn) this.revOff = setTimeout(() => { this.revSend.disconnect(this.conv); this.conv.disconnect(this.output); this.revOn = false; }, 3500);
+        to(this.revSend.gain, a * 1.2); to(this.dry.gain, 1 - 0.4 * a);
+      }
+      if (this.onchange) this.onchange(id);
+    }
+    // follow the deck's beat: t0 = context time of a beat, beat = its length in seconds
+    beat(t0, beat) {
+      if (Math.abs(beat - (this._b || 0)) > 0.0005) {
+        const t = this.ctx.currentTime; this._b = beat;
+        this.delay.delayTime.setTargetAtTime(beat / 2, t, 0.05); this.lfo.frequency.setTargetAtTime(1 / (beat * 8), t, 0.05);
+      }
+      if (this.gate && this.state.gate.on) this.gate.port.postMessage({ t0, period: beat / 4 });
+    }
+  }
+
   // ---------- Deck ----------
   class Deck {
     constructor(mixer, id) {
@@ -143,23 +146,41 @@
       this.hotCues = [null, null, null, null];
       this.loop = null;       // {start, end, beats}
       this.bpm = null; this.firstBeat = 0;
+      this.info = null;       // analysis of the loaded song
+      this.keyOn = false;     // sticky KEY: pitch independent of tempo, matched to the mix
+      this.keyShift = 0;      // semitones added while keyOn
+      this.wet = false;       // playing through the pitch shifter
       this.title = '';
       this.listeners = {};
 
-      // chain: source -> trim -> low -> mid -> hi -> filterLP -> filterHP -> vol -> xfade -> master
+      // chain: source -> (pitch shifter) -> trim -> low -> mid -> hi -> filterLP -> filterHP
+      //        -> autoLow -> autoGain (automix) -> vol -> gate -> effects -> xfade -> master
       this.trim = ctx.createGain();
       this.low = ctx.createBiquadFilter(); this.low.type = 'lowshelf'; this.low.frequency.value = 250;
       this.mid = ctx.createBiquadFilter(); this.mid.type = 'peaking'; this.mid.frequency.value = 1000; this.mid.Q.value = 0.8;
       this.hi = ctx.createBiquadFilter(); this.hi.type = 'highshelf'; this.hi.frequency.value = 4000;
       this.lpf = ctx.createBiquadFilter(); this.lpf.type = 'lowpass'; this.lpf.frequency.value = 22000; this.lpf.Q.value = 0.9;
       this.hpf = ctx.createBiquadFilter(); this.hpf.type = 'highpass'; this.hpf.frequency.value = 10; this.hpf.Q.value = 0.9;
+      this.autoLow = ctx.createBiquadFilter(); this.autoLow.type = 'lowshelf'; this.autoLow.frequency.value = 200;
+      this.autoGain = ctx.createGain();
       this.vol = ctx.createGain(); this.vol.gain.value = 0.85;
+      this.fx = new Effects(ctx, mixer);
       this.xf = ctx.createGain();
       this.analyser = ctx.createAnalyser(); this.analyser.fftSize = 512;
       this.trim.connect(this.low); this.low.connect(this.mid); this.mid.connect(this.hi);
-      this.hi.connect(this.lpf); this.lpf.connect(this.hpf); this.hpf.connect(this.vol);
-      this.vol.connect(this.xf); this.vol.connect(this.analyser);
+      this.hi.connect(this.lpf); this.lpf.connect(this.hpf); this.hpf.connect(this.autoLow);
+      this.autoLow.connect(this.autoGain); this.autoGain.connect(this.vol); this.vol.connect(this.fx.input);
+      this.fx.output.connect(this.xf); this.fx.output.connect(this.analyser);
       this.xf.connect(mixer.bus);
+    }
+
+    // the audio-thread processors have loaded
+    attachWorklets() {
+      this.pitch = new AudioWorkletNode(this.ctx, 'pd-pitch', { numberOfInputs: 1, outputChannelCount: [2],
+        processorOptions: { size: this.mixer.pitchSize, offset: this.id === 'A' ? 0 : 0.5 } });
+      this.pitch.connect(this.trim);
+      this.vol.disconnect(this.fx.input);
+      this.fx.attachGate(this.vol);
     }
 
     on(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
@@ -169,9 +190,10 @@
     get duration() { return this.buffer ? this.buffer.duration : 0; }
     get effectiveBPM() { return this.bpm ? this.bpm * this.rate : null; }
 
-    async load(file) {
+    // song: anything with a title; file: Blob; info: saved analysis, or null to analyse now
+    async load(song, file, info) {
       this.stop();
-      this.title = (file.name || 'Track').replace(/\.[^.]+$/, '');
+      this.title = song.title;
       this.emit('loading', this.title);
       const data = await file.arrayBuffer();
       const buf = await new Promise((res, rej) => {
@@ -182,53 +204,81 @@
       this.offset = 0; this.cuePoint = 0; this.loop = null;
       this.hotCues = [null, null, null, null];
       this.waveform = computePeaks(buf, 1200);
-      const det = detectBPM(buf);
-      this.bpm = det ? det.bpm : null;
-      this.firstBeat = det ? det.firstBeat : 0;
-      // auto-gain: normalise loudness roughly
-      const pk = this.waveform.peaks.reduce((m, v) => Math.max(m, v), 0.001);
-      this.trim.gain.value = clamp(0.9 / pk, 0.5, 2);
+      if (!info) info = await analyseBuffer(buf);
+      this.info = info; this.song = song;
+      this.bpm = info.bpm; this.firstBeat = info.firstBeat;
+      this.keyShift = 0;
+      // auto-gain: songs come out about equally loud, without clipping quiet ones
+      this.trim.gain.value = clamp(Math.min(0.2 / (info.loud || 0.2), 1 / (info.peak || 1)), 0.4, 2);
+      this.mixer.keyTick();
       this.emit('loaded', this);
     }
 
-    position() {
-      if (!this.buffer) return 0;
+    // Song position you hear now. The pitch shifter delays the sound by mixer.pitchDelay,
+    // so with it on the source runs that much ahead of this.
+    _raw() {
       if (!this.playing) return this.offset;
       let p = this.offset + (this.ctx.currentTime - this.startedAt) * this._speed();
-      if (this.loop && p >= this.loop.end) {
-        const len = this.loop.end - this.loop.start;
-        p = this.loop.start + ((p - this.loop.start) % len);
-      }
-      return clamp(p, 0, this.duration);
+      if (this.loop && p >= this.loop.end) p = this._wrap(p);
+      return p;
     }
+    _wrap(p) { const l = this.loop; return l && p >= l.end ? l.start + (p - l.start) % (l.end - l.start) : p; }
+    position() { return this.buffer ? clamp(this._raw(), 0, this.duration) : 0; }
 
     _speed() { return Math.max(0.05, this.rate + this.bend + this.syncBend); }
+    _delay() { return this.wet ? this.mixer.pitchDelay : 0; }
 
-    _rebase() { this.offset = this.position(); this.startedAt = this.ctx.currentTime; }
+    _rebase() { this.offset = this._raw(); this.startedAt = this.ctx.currentTime; }
 
-    _startSource(at) {
+    // start the source at song position `at`, now or at context time `when`
+    _startSource(at, when) {
       const src = this.ctx.createBufferSource();
       src.buffer = this.buffer;
       src.playbackRate.value = this._speed();
       if (this.loop) { src.loop = true; src.loopStart = this.loop.start; src.loopEnd = this.loop.end; }
-      src.connect(this.trim);
-      src.onended = () => {
-        if (this.source === src && this.playing) {
-          this.playing = false; this.offset = this.duration; this.source = null;
-          this.emit('state');
-        }
+      src.connect(this.wet ? this.pitch : this.trim);
+      const done = () => {
+        if (this.source !== src || !this.playing) return;
+        this.playing = false; this.offset = this.duration; this.source = null;
+        this.emit('state');
       };
-      src.start(0, clamp(at, 0, Math.max(0, this.duration - 0.001)));
+      src.onended = () => this.wet ? setTimeout(done, this._delay() * 1000) : done();
+      src.start(when || 0, clamp(at, 0, Math.max(0, this.duration - 0.001)));
       this.source = src;
-      this.offset = at; this.startedAt = this.ctx.currentTime;
+      this._applyRatio();
+    }
+    // continue so that position t is heard right now
+    _startAt(t) {
+      this._startSource(this._wrap(t + this._delay() * this._speed()));
+      this.offset = t; this.startedAt = this.ctx.currentTime;
     }
 
     _killSource() {
-      if (this.source) {
-        const s = this.source; this.source = null;
+      [this.source, this._old].forEach(s => {
+        if (!s) return;
         try { s.onended = null; s.stop(); } catch (e) {}
         s.disconnect();
+      });
+      this.source = this._old = null;
+    }
+
+    // move between the direct path and the pitch shifter without a gap
+    _setWet(on) {
+      if (on === this.wet) return;
+      if (!this.playing) { this.wet = on; return; }
+      const p = this._raw(), v = this._speed(), now = this.ctx.currentTime, L = this.mixer.pitchDelay, old = this.source;
+      this.wet = on; this.source = null;
+      if (old) old.onended = null;
+      if (on) {
+        // the direct sound covers until the shifter speaks
+        this._startSource(this._wrap(p + L * v));
+        if (old) { old.stop(now + L); this._old = old; }
+      } else {
+        // the shifter plays out what it holds, then the direct sound takes over
+        if (old) { old.stop(); old.disconnect(); }
+        this._startSource(this._wrap(p + L * v), now + L);
       }
+      this.offset = p; this.startedAt = now;
     }
 
     play() {
@@ -236,9 +286,21 @@
       this.mixer.resume();
       if (this.offset >= this.duration - 0.01) this.offset = 0;
       this._startSource(this.offset);
+      this.offset -= this._delay() * this._speed(); this.startedAt = this.ctx.currentTime;
       this.playing = true;
       this.playSince = performance.now();
       this.mixer.onPlay(this);
+      this.emit('state');
+    }
+
+    // be heard from song position `at` at context time `when` (needs some lead time)
+    playAt(at, when) {
+      if (!this.buffer || this.playing) return;
+      const now = this.ctx.currentTime, begin = Math.max(now, when - this._delay());
+      this._startSource(at, begin);
+      this.offset = at - (begin + this._delay() - now) * this._speed(); this.startedAt = now;
+      this.playing = true;
+      this.playSince = performance.now();
       this.emit('state');
     }
 
@@ -246,18 +308,19 @@
       if (!this.playing) return;
       this.offset = this.position();
       this._killSource();
+      if (this.pitch) this.pitch.port.postMessage('flush');
       this.playing = false;
       this.emit('state');
     }
 
     toggle() { this.playing ? this.pause() : this.play(); }
-    stop() { this._killSource(); this.playing = false; }
+    stop() { this._killSource(); if (this.pitch) this.pitch.port.postMessage('flush'); this.playing = false; }
 
     seek(t) {
       if (!this.buffer) return;
       t = clamp(t, 0, this.duration);
       if (this.loop && (t < this.loop.start || t > this.loop.end)) this.loop = null;
-      if (this.playing) { this._killSource(); this._startSource(t); }
+      if (this.playing) { this._killSource(); this._startAt(t); }
       else this.offset = t;
       this.emit('state');
     }
@@ -292,11 +355,33 @@
 
     nudge(seconds) { if (this.buffer) this.seek(this.position() + seconds); }
 
-    _applyRate() { if (this.source) this.source.playbackRate.setTargetAtTime(this._speed(), this.ctx.currentTime, 0.005); }
+    _applyRate() { if (this.source) this.source.playbackRate.setTargetAtTime(this._speed(), this.ctx.currentTime, 0.005); this._applyRatio(); }
+    // undo the pitch change that comes with the speed, then add the key shift
+    _applyRatio() { if (this.wet) this.pitch.parameters.get('ratio').setTargetAtTime(clamp(Math.pow(2, this.keyShift / 12) / this._speed(), 0.4, 2.5), this.ctx.currentTime, 0.003); }
+
+    // ---- key ----
+    get scale() { return Keys.scaleOf(this.info); }
+    // how far the sound is from the recording, in semitones
+    get detune() { return this.keyOn ? this.keyShift : 12 * Math.log2(this.rate); }
+    setKey(on) {
+      if (on && !this.pitch) return false;
+      this.keyOn = on; this.keyShift = 0;
+      this.mixer.keyTick();
+      this._setWet(on); this._applyRatio();
+      this.emit('state');
+      return true;
+    }
+    setKeyShift(v) { if (Math.abs(v - this.keyShift) < 0.005) return; this.keyShift = v; this._applyRatio(); }
+    // key you hear, e.g. { code: '8A', name: 'Am', shift: 2 }
+    keyLabel() {
+      const i = this.info; if (!i || i.tonic == null) return null;
+      const shift = this.keyOn ? Math.round(this.keyShift) : 0, t = i.tonic + shift;
+      return { code: Keys.code(t, i.minor), name: Keys.name(t, i.minor), shift };
+    }
     setSyncBend(b) { if (Math.abs(b - this.syncBend) < 1e-5) return; this._rebase(); this.syncBend = b; this._applyRate(); }
 
     // beat phase in 0..1 at the current position
-    phase() { const b = 60 / this.bpm; return ((((this.position() - this.firstBeat) / b) % 1) + 1) % 1; }
+    phase() { const b = 60 / this.bpm; return ((((this._raw() - this.firstBeat) / b) % 1) + 1) % 1; }
 
     // tempo ratio to follow a master, folding half/double time to the nearest match
     followTempo(master) {
@@ -305,21 +390,6 @@
       while (target / mine > 1.5) target /= 2;
       while (target / mine < 0.67) target *= 2;
       return target / mine - 1;
-    }
-
-    sync(other) {
-      if (!this.bpm || !other.effectiveBPM) return false;
-      this.setTempo(other.effectiveBPM / this.bpm - 1);
-      // phase align when both are playing
-      if (this.playing && other.playing && other.bpm) {
-        const ob = 60 / other.bpm, mb = 60 / this.bpm;
-        const otherPhase = (((other.position() - other.firstBeat) % ob) + ob) % ob / ob;
-        const myPhase = (((this.position() - this.firstBeat) % mb) + mb) % mb / mb;
-        let diff = otherPhase - myPhase;
-        if (diff > 0.5) diff -= 1; if (diff < -0.5) diff += 1;
-        this.seek(this.position() + diff * mb);
-      }
-      return true;
     }
 
     beatLen() { return this.bpm ? 60 / this.bpm : 0.5; }
@@ -344,7 +414,7 @@
       const pos = this.position();
       if (this.playing) {
         this._killSource();
-        this._startSource(pos >= start && pos < end ? pos : start);
+        this._startAt(pos >= start && pos < end ? pos : start);
       } else if (pos < start || pos > end) this.offset = start;
       this.emit('state');
     }
@@ -353,7 +423,7 @@
       if (!this.loop) return;
       const pos = this.position();
       this.loop = null;
-      if (this.playing) { this._killSource(); this._startSource(pos); }
+      if (this.playing) { this._killSource(); this._startAt(pos); }
       this.emit('state');
     }
 
@@ -404,10 +474,52 @@
       this.analyser = this.ctx.createAnalyser(); this.analyser.fftSize = 1024;
       this.bus.connect(this.limiter); this.limiter.connect(this.master);
       this.master.connect(this.ctx.destination); this.master.connect(this.analyser);
+      this.mixKey = null;     // scale every KEY deck is moved to; null = follow the master deck
+      this.pitchSize = this.ctx.sampleRate > 60000 ? 8192 : 4096;
+      this.pitchDelay = (this.pitchSize - 128) / this.ctx.sampleRate;
       this.decks = { A: new Deck(this, 'A'), B: new Deck(this, 'B') };
       this.setCrossfader(0.5);
       this._masterId = null;
-      setInterval(() => this.syncTick(), 40);
+      this.ticks = [() => this.syncTick(), () => this.keyTick(), () => this.fxTick()];
+      setInterval(() => this.ticks.forEach(f => f()), 40);
+      // resolves to false where the browser has no AudioWorklet: KEY and GATE are then unavailable
+      this.ready = (this.ctx.audioWorklet ? this.ctx.audioWorklet.addModule('worklet.js') : Promise.reject(new Error('no AudioWorklet')))
+        .then(() => { Object.values(this.decks).forEach(d => d.attachWorklets()); return true; }).catch(e => { console.warn(e); return false; });
+    }
+
+    // 2.4 s of fading noise, brighter at the start, shared by both decks
+    impulse() {
+      if (this._ir) return this._ir;
+      const sr = this.ctx.sampleRate, n = Math.floor(sr * 2.4), b = this.ctx.createBuffer(2, n, sr);
+      for (let c = 0; c < 2; c++) {
+        const d = b.getChannelData(c); let l = 0;
+        for (let i = Math.floor(sr * 0.012); i < n; i++) { const t = i / n; l += ((Math.random() * 2 - 1) - l) * (0.7 - 0.55 * t); d[i] = l * Math.pow(1 - t, 2) * Math.exp(-3.5 * t); }
+      }
+      return this._ir = b;
+    }
+
+    // KEY decks: move to the mix key, or into the scale the master deck is heard in
+    keyTick() {
+      if (!this.decks) return;
+      const m = this.masterDeck();
+      Object.values(this.decks).forEach(d => {
+        if (!d.keyOn || d.scale == null) return;
+        let to = null;
+        if (this.mixKey != null) to = this.mixKey;
+        else if (m && m !== d && m.scale != null) to = m.scale + m.detune;
+        if (to == null) return; // the master keeps the key it has
+        const s = Keys.shift(d.scale, to);
+        if (Math.abs(s - d.keyShift) > 11.5) return; // a tritone away: up or down is the same, don't flip
+        d.setKeyShift(s);
+      });
+    }
+
+    fxTick() {
+      const now = this.ctx.currentTime;
+      Object.values(this.decks).forEach(d => {
+        const b = d.bpm && d.buffer ? d.beatLen() / d.rate : 0.5;
+        d.fx.beat(d.bpm && d.buffer ? now - d.phase() * b : 0, b);
+      });
     }
 
     // master = the deck that has been playing the longest
@@ -439,7 +551,7 @@
     alignPhase(deck, m) {
       let diff = m.phase() - deck.phase();
       if (diff > 0.5) diff -= 1; if (diff < -0.5) diff += 1;
-      let t = deck.position() + diff * 60 / deck.bpm;
+      let t = deck._raw() + diff * 60 / deck.bpm;
       if (t < 0) t += 60 / deck.bpm; // right at the start there is nothing before 0:00, so jump forward to the same beat phase
       deck.seek(t);
     }
@@ -524,5 +636,5 @@
     }
   }
 
-  window.DJ = { Mixer, Deck, detectBPM };
+  window.DJ = { Mixer, Deck, Keys, FX, analyseBuffer };
 })();

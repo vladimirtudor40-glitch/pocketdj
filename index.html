@@ -26,7 +26,7 @@ if (!/[?&]phone\b/.test(location.search) && screen.width >= 1160 && matchMedia('
   <div class="glass start-card">
     <div class="logo big-logo"><svg viewBox="0 0 24 24"><use href="#i-logo"/></svg></div>
     <h1>PocketDJ</h1>
-    <p>Two decks, EQ, filter, loops, hot cues, sync and mix recording. Songs load from your phone's files.</p>
+    <p>Two decks, playlists, automix, key matching, effects and mix recording. Songs come from your phone's files.</p>
     <button id="startBtn" class="pill lime">Tap to start</button>
     <p class="hint" id="installHint"></p>
   </div>
@@ -45,7 +45,7 @@ if (!/[?&]phone\b/.test(location.search) && screen.width >= 1160 && matchMedia('
   <section id="deckView" class="view">
     <div class="titles">
       <h2 id="deckTitle">Deck <b>A</b></h2>
-      <div id="trackName" class="track-name">Tap the folder to load a song</div>
+      <div id="trackName" class="track-name">Tap the folder to pick a song</div>
       <div id="otherDeck" class="other-deck"></div>
     </div>
 
@@ -79,7 +79,7 @@ if (!/[?&]phone\b/.test(location.search) && screen.width >= 1160 && matchMedia('
       <button class="rb active" data-view="A" title="Deck A">A</button>
       <button class="rb" data-view="B" title="Deck B">B</button>
       <button class="rb" data-view="mixer" title="Mixer"><svg viewBox="0 0 24 24"><use href="#i-mixer"/></svg></button>
-      <button class="rb" id="loadBtn" title="Load song"><svg viewBox="0 0 24 24"><use href="#i-folder"/></svg></button>
+      <button class="rb" data-view="music" title="Songs, playlists and automix"><svg viewBox="0 0 24 24"><use href="#i-folder"/></svg></button>
       <button class="rb" id="recBtn" title="Record mix"><svg viewBox="0 0 24 24"><use href="#i-rec"/></svg></button>
     </nav>
 
@@ -89,10 +89,11 @@ if (!/[?&]phone\b/.test(location.search) && screen.width >= 1160 && matchMedia('
         <div class="head-btns">
           <button class="pill sm" id="cueBtn">CUE</button>
           <button class="pill sm" id="syncBtn">SYNC</button>
+          <button class="pill sm" id="keyBtn">KEY</button>
         </div>
       </div>
       <div class="big-row">
-        <div class="big"><span id="bpmVal">—</span><small>bpm</small></div>
+        <div class="big"><span id="bpmVal">—</span><small>bpm</small><span id="keyVal" class="key-val"></span></div>
         <div class="sub"><span id="tempoArrow">▲</span> <span id="tempoText">0.0%</span> · <span id="timeText">0:00 / 0:00</span></div>
         <div class="phase" id="phase" title="Beat phase against the master deck"><i class="ph-c"></i><i class="ph-d" id="phaseDot"></i></div>
       </div>
@@ -105,7 +106,7 @@ if (!/[?&]phone\b/.test(location.search) && screen.width >= 1160 && matchMedia('
   <!-- MIXER VIEW -->
   <section id="mixerView" class="view" hidden>
     <div class="titles"><h2>Mixer</h2><div class="track-name">EQ, filter and volume for both decks</div></div>
-    <div id="mixerRail" class="mixer-rail"></div>
+    <div class="mixer-rail"></div>
     <div class="mixer">
       <div class="ch glass" data-ch="A"></div>
       <div class="master-col"><canvas id="meter" width="16" height="260"></canvas><span>MASTER</span></div>
@@ -116,10 +117,24 @@ if (!/[?&]phone\b/.test(location.search) && screen.width >= 1160 && matchMedia('
       <div class="xf-row"><span>A</span><div class="fader h" id="xfader"></div><span>B</span></div>
     </div>
   </section>
+
+  <!-- MUSIC VIEW -->
+  <section id="musicView" class="view" hidden>
+    <div class="titles"><h2>Music</h2><div class="track-name" id="songCount"></div><button class="pill sm lime" id="addSongs">ADD SONGS</button></div>
+    <div class="mixer-rail"></div>
+    <div class="lists" id="lists"></div>
+    <div class="songs glass">
+      <div id="songList" class="song-list"></div>
+      <div id="songEmpty" class="song-empty"></div>
+    </div>
+    <div class="card glass am-card">
+      <div class="am-row"><button class="pill sm" id="amBtn">AUTOMIX</button><button class="pill sm" id="amNow" hidden>MIX NOW</button><span id="amStatus" class="am-status"></span></div>
+      <div class="am-opts"><button class="pill sm" id="amKey">SAME KEY</button><select id="amScale" class="pill sm" aria-label="Key for automix"></select><button class="pill sm" id="amSmart">SMART ORDER</button><select id="amLen" class="pill sm" aria-label="Length of the blend"></select></div>
+    </div>
+  </section>
 </div>
 
-<input type="file" id="fileA" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg" hidden>
-<input type="file" id="fileB" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg" hidden>
+<input type="file" id="filePick" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg" multiple hidden>
 <div id="toast" class="toast"></div>
 
 <svg width="0" height="0" style="position:absolute">
@@ -130,11 +145,16 @@ if (!/[?&]phone\b/.test(location.search) && screen.width >= 1160 && matchMedia('
   <symbol id="i-tempo" viewBox="0 0 24 24"><path d="M5 19a8 8 0 1 1 14 0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M12 13l4-5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="13" r="1.6" fill="currentColor"/></symbol>
   <symbol id="i-loop" viewBox="0 0 24 24"><path d="M7 8h9a4 4 0 0 1 0 8h-1M17 16H8a4 4 0 0 1 0-8h1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M14 5l3 3-3 3M10 13l-3 3 3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-cues" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="13" y="4" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="4" y="13" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="13" y="13" width="7" height="7" rx="2" fill="currentColor" opacity=".8"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M18.5 15.5v5M16 18h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
   <symbol id="i-fx" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><ellipse cx="12" cy="12" rx="9" ry="3.6" fill="none" stroke="currentColor" stroke-width="1.3"/><ellipse cx="12" cy="12" rx="9" ry="3.6" fill="none" stroke="currentColor" stroke-width="1.3" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.6" fill="none" stroke="currentColor" stroke-width="1.3" transform="rotate(120 12 12)"/></symbol>
 </svg>
 
+<script src="analysis.js"></script>
 <script src="engine.js"></script>
 <script src="ui.js"></script>
+<script src="music.js"></script>
+<script src="automix.js"></script>
+<script src="phonelib.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -1,14 +1,14 @@
 /* PocketDJ desktop layout: both decks, the mixer and the library on one screen */
 (function () {
   'use strict';
-  const { $, clamp, NS, fmt, toast, setText, setAttr, Fader, Knob, sectorPath, setupJog, holdBtn,
+  const { $, clamp, NS, fmt, toast, setText, setAttr, Fader, Knob, FxPad, sectorPath, setupJog, holdBtn, keyText,
     buildZoom, drawWave, setupWaveScrub, mixFileName, downloadBlob, registerSW } = window.UI;
   const IDS = ['A', 'B'];
   const PX_PER_SEC = 90;   // waveform pixels per second you hear, so beats of synced decks line up
   const CIRC = 2 * Math.PI * 79;
   const LOOPS = [0.5, 1, 2, 4, 8, 16];
 
-  let mixer, lib, xf;
+  let mixer, music, lib, auto, xf;
   const D = { A: {}, B: {} }; // per deck: elements, controls, zoom data, loaded song, loading flag
   const loaded = { A: null, B: null };
 
@@ -55,13 +55,14 @@
         <div class="d-title">Drop a song here</div>
         <div class="big"><span class="d-bpm">—</span><small>bpm</small></div>
         <div class="sub"><span class="d-tempo-t"></span><span class="d-time"></span></div>
-        <div class="phase" title="Beat position against the master deck"><i class="ph-c"></i><i class="ph-d"></i></div>
-        <div class="d-btns"><button class="pill sm b-cue">CUE</button><button class="pill sm b-sync">SYNC</button><button class="pill sm b-slow" title="Hold to slow down">◀ SLOW</button><button class="pill sm b-fast" title="Hold to speed up">FAST ▶</button></div>
+        <div class="d-row"><span class="d-key" title="Key you hear"></span><div class="phase" title="Beat position against the master deck"><i class="ph-c"></i><i class="ph-d"></i></div></div>
+        <div class="d-btns"><button class="pill sm b-cue">CUE</button><button class="pill sm b-sync">SYNC</button><button class="pill sm b-key" title="Keep the key when the tempo changes, and match it to the other deck">KEY</button><button class="pill sm b-slow" title="Hold to slow down">◀ SLOW</button><button class="pill sm b-fast" title="Hold to speed up">FAST ▶</button></div>
       </div>
-      <div class="d-loops"><span class="cap-label">LOOP</span>${LOOPS.map(b => `<button class="chip lp" data-b="${b}">${b === 0.5 ? '½' : b}</button>`).join('')}<button class="chip b-half">÷2</button><button class="chip b-dbl">×2</button></div>`;
+      <div class="d-loops"><span class="cap-label">LOOP</span>${LOOPS.map(b => `<button class="chip lp" data-b="${b}">${b === 0.5 ? '½' : b}</button>`).join('')}<button class="chip b-half">÷2</button><button class="chip b-dbl">×2</button></div>
+      <div class="d-fx"><span class="cap-label">FX</span></div>`;
     const q = s => root.querySelector(s);
     Object.assign(d, { root, jog: q('.jogRot'), prog: q('.prog'), glow: q('.glow-c'), icon: q('.playIcon'), dot: q('.dot'), state: q('.d-state'), title: q('.d-title'),
-      bpm: q('.d-bpm'), tempoT: q('.d-tempo-t'), time: q('.d-time'), phase: q('.phase'), phDot: q('.ph-d'), sync: q('.b-sync'), loops: [...root.querySelectorAll('.lp')] });
+      bpm: q('.d-bpm'), tempoT: q('.d-tempo-t'), time: q('.d-time'), phase: q('.phase'), phDot: q('.ph-d'), sync: q('.b-sync'), key: q('.b-key'), keyT: q('.d-key'), loops: [...root.querySelectorAll('.lp')] });
 
     d.tempo = Fader(q('.tf'), { min: -0.16, max: 0.16, value: 0, vertical: true, center: true, reset: 0, wheel: 0.001, onChange: v => dk.setTempo(v) });
     setupJog(q('.wheel'), () => dk);
@@ -69,6 +70,9 @@
     holdBtn(q('.b-slow'), () => dk.setBend(-0.04), () => dk.setBend(0));
     holdBtn(q('.b-fast'), () => dk.setBend(0.04), () => dk.setBend(0));
     d.sync.onclick = () => toggleSync(id);
+    d.key.onclick = () => toggleKey(id);
+    const pads = DJ.FX.map(f => FxPad(q('.d-fx'), dk.fx, f));
+    dk.fx.onchange = () => pads.forEach(p => p.draw());
     d.loops.forEach(b => b.onclick = () => dk.setLoop(+b.dataset.b));
     q('.b-half').onclick = () => scaleLoop(id, 0.5);
     q('.b-dbl').onclick = () => scaleLoop(id, 2);
@@ -119,6 +123,14 @@
     toast(!dk.syncOn ? `Sync off on deck ${id}` : m && m !== dk ? `Deck ${id} follows deck ${m.id} (${m.effectiveBPM.toFixed(1)} BPM)` : `Sync on. Deck ${id} will follow whichever deck is playing first`);
   }
 
+  function toggleKey(id) {
+    const dk = mixer.decks[id];
+    if (!dk.setKey(!dk.keyOn)) { toast("This browser can't change the key. Use an up-to-date Chrome, Edge or Safari."); return; }
+    const m = mixer.masterDeck(), k = dk.keyLabel();
+    toast(!dk.keyOn ? `Key follows the tempo again on deck ${id}` : m && m !== dk && k ? `Deck ${id} moved to ${k.code} · ${k.name}, the key of deck ${m.id}` : `Deck ${id} keeps its key at any tempo`);
+  }
+
+  // resolves to true once the song is on the deck
   async function loadSong(song, id) {
     if (!id) id = IDS.find(i => !mixer.decks[i].buffer && !D[i].loading) || IDS.find(i => !mixer.decks[i].playing && !D[i].loading);
     if (!id) { toast('Both decks are playing. Pause one to load a new song.'); return; }
@@ -126,18 +138,21 @@
     if (d.loading) { toast(`Deck ${id} is still loading`); return; }
     if (dk.playing) { toast(`Deck ${id} is playing. Pause it first to load a new song.`); return; }
     d.loading = true; d.root.classList.add('loading'); setText(d.title, song.title);
+    let ok = false;
     try {
-      await dk.load(song.file);
+      const file = await music.file(song).catch(() => { throw new Error('missing'); });
+      await dk.load(song, file, song.info);
       d.zoom = buildZoom(dk.buffer); d.waveKey = '';
-      loaded[id] = song; lib.learned(song, dk);
+      loaded[id] = song; if (!song.info) music.learned(song, dk.info); ok = true;
       if (dk.syncOn && !dk.bpm) dk.syncOn = false;
     } catch (err) {
-      console.error(err); toast(`Couldn't read ${song.title}. Try MP3, M4A or WAV.`, 4000);
+      console.error(err); toast(err.message === 'missing' ? `${song.title} is not here right now. Add its folder again.` : `Couldn't read ${song.title}. Try MP3, M4A or WAV.`, 4000);
     }
     d.loading = false; d.root.classList.remove('loading');
     setText(d.title, loaded[id] ? loaded[id].title : 'Drop a song here');
     if (loaded[id]) dk.title = loaded[id].title;
     lib.setLoaded(loaded); refreshDeck(id);
+    return ok;
   }
 
   // ---------------- mixer ----------------
@@ -170,7 +185,9 @@
     setText(d.tempoT, (pct < 0 ? '−' : '+') + Math.abs(pct).toFixed(1) + '%');
     setText(d.time, `${fmt(pos)} / ${fmt(dur)}`);
     d.dot.classList.toggle('on', dk.playing);
-    d.sync.classList.toggle('on', dk.syncOn);
+    d.sync.classList.toggle('on', dk.syncOn); d.key.classList.toggle('on', dk.keyOn);
+    const k = d.loading ? null : dk.keyLabel();
+    setText(d.keyT, k ? keyText(k) : 'No key');
     if (d.tempoV !== dk.tempo) { d.tempoV = dk.tempo; d.tempo.set(dk.tempo); }
     const off = mixer.phaseOffset(dk);
     d.phase.classList.toggle('on', off != null && dk.playing);
@@ -228,15 +245,15 @@
       if (![...e.dataTransfer.types].includes('Files')) return;
       e.preventDefault();
       const added = await lib.drop(e.dataTransfer);
-      if (id && added.length) loadSong(added[0], id);
+      if (id && added && added.length) loadSong(added[0], id);
     });
   }
 
   // ---------------- keyboard ----------------
   // physical keys (e.code), so the layout of the keyboard's language doesn't matter
   const DECK_KEYS = {
-    A: { play: 'KeyW', cue: 'KeyQ', sync: 'KeyE', slow: 'KeyA', fast: 'KeyD', loop: 'KeyS', half: 'KeyZ', dbl: 'KeyX', hot: ['Digit1', 'Digit2', 'Digit3', 'Digit4'] },
-    B: { play: 'KeyO', cue: 'KeyI', sync: 'KeyP', slow: 'KeyJ', fast: 'KeyL', loop: 'KeyK', half: 'KeyN', dbl: 'KeyM', hot: ['Digit7', 'Digit8', 'Digit9', 'Digit0'] },
+    A: { play: 'KeyW', cue: 'KeyQ', sync: 'KeyE', key: 'KeyT', slow: 'KeyA', fast: 'KeyD', loop: 'KeyS', half: 'KeyZ', dbl: 'KeyX', hot: ['Digit1', 'Digit2', 'Digit3', 'Digit4'] },
+    B: { play: 'KeyO', cue: 'KeyI', sync: 'KeyP', key: 'KeyU', slow: 'KeyJ', fast: 'KeyL', loop: 'KeyK', half: 'KeyN', dbl: 'KeyM', hot: ['Digit7', 'Digit8', 'Digit9', 'Digit0'] },
   };
   function setupKeys() {
     const press = {}, held = {}; // held: key code -> what to do on release
@@ -245,7 +262,7 @@
       const bend = v => () => { dk.setBend(v); return () => dk.setBend(0); };
       press[k.play] = () => togglePlay(id);
       press[k.cue] = () => { cueDown(id); return () => dk.cueUp(); };
-      press[k.sync] = () => toggleSync(id);
+      press[k.sync] = () => toggleSync(id); press[k.key] = () => toggleKey(id);
       press[k.slow] = bend(-0.04); press[k.fast] = bend(0.04);
       press[k.loop] = () => { dk.loop ? dk.exitLoop() : dk.setLoop(4); };
       press[k.half] = () => scaleLoop(id, 0.5); press[k.dbl] = () => scaleLoop(id, 2);
@@ -255,13 +272,14 @@
     const pick = id => { if (lib.selected) loadSong(lib.selected, id); else toast('Pick a song from the list first'); };
     press.KeyC = () => xf.set(0.5, true);
     press.KeyR = toggleRec;
+    press.KeyG = () => auto.on ? auto.mixNow() : toast('Turn automix on first');
     press.KeyF = () => $('#search').focus();
     const repeat = {
       ArrowLeft: e => e.shiftKey ? !e.repeat && pick('A') : fade(-0.04), ArrowRight: e => e.shiftKey ? !e.repeat && pick('B') : fade(0.04),
       ArrowUp: () => lib.move(-1), ArrowDown: () => lib.move(1),
     };
     window.addEventListener('keydown', e => {
-      if (e.ctrlKey || e.altKey || e.metaKey || $('#help').open) return;
+      if (e.ctrlKey || e.altKey || e.metaKey || document.querySelector('dialog[open]') || e.target.tagName === 'SELECT') return;
       if (e.target === $('#search')) {
         if (e.code === 'Escape') { e.target.value = ''; lib.render(); e.target.blur(); }
         else if (e.code === 'Enter' || e.code === 'ArrowDown') { e.preventDefault(); e.target.blur(); lib.select(lib.shown[0] || null, true); }
@@ -298,7 +316,11 @@
     $('#start').hidden = true; $('#app').hidden = false;
     mixer.resume();
     buildWaves(); IDS.forEach(buildDeck); buildMixer();
-    lib = new Library({ onLoad: loadSong });
+    music = new Music({ onError: t => toast(t, 4000) }); window.__music = music;
+    let refreshAuto = () => {};
+    lib = new Library({ music, onLoad: loadSong, onView: () => refreshAuto() });
+    auto = new Automix({ mixer, music, load: loadSong, setXF: v => xf.set(v, true), getXF: () => xf.get() }); window.__auto = auto;
+    refreshAuto = bindAutomix(auto, () => ({ list: lib.view, song: lib.selected }));
     setupDrop(); setupKeys();
     $('#recBtn').onclick = toggleRec;
     $('#helpBtn').onclick = () => $('#help').showModal();
@@ -306,7 +328,7 @@
     sizeWaves(); new ResizeObserver(sizeWaves).observe($('#waves'));
     window.addEventListener('beforeunload', e => { if (mixer.recorder || IDS.some(i => mixer.decks[i].playing)) e.preventDefault(); });
     requestAnimationFrame(frame);
-    lib.restore();
+    music.init().then(() => lib.restore());
   }
 
   setupInstall();
